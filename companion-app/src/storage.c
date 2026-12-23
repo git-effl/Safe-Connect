@@ -90,7 +90,7 @@ int storage_configure_target(StorageMedium medium, StorageTarget *target) {
         target->medium = STORAGE_UMA0;
         target->is_sd2vita = true;
         snprintf(target->root_path, sizeof(target->root_path), "uma0:");
-        snprintf(target->itls_dir, sizeof(target->itls_dir), UMA0_ITLS_DIR);
+        snprintf(target->data_dir, sizeof(target->data_dir), UMA0_SCNT_DIR);
         if (partition_is_mounted("uma0:")) {
             target->free_space_bytes = 1024ULL * 1024ULL * 512ULL;
             return 0;
@@ -102,7 +102,7 @@ int storage_configure_target(StorageMedium medium, StorageTarget *target) {
         target->medium = STORAGE_UX0;
         target->is_sd2vita = false;
         snprintf(target->root_path, sizeof(target->root_path), "ux0:");
-        snprintf(target->itls_dir, sizeof(target->itls_dir), UX0_ITLS_DIR);
+        snprintf(target->data_dir, sizeof(target->data_dir), UX0_SCNT_DIR);
         if (partition_is_mounted("ux0:")) {
             target->free_space_bytes = 1024ULL * 1024ULL * 512ULL;
             return 0;
@@ -114,7 +114,7 @@ int storage_configure_target(StorageMedium medium, StorageTarget *target) {
         target->medium = STORAGE_UR0;
         target->is_sd2vita = false;
         snprintf(target->root_path, sizeof(target->root_path), "ur0:");
-        snprintf(target->itls_dir, sizeof(target->itls_dir), UR0_ITLS_DIR);
+        snprintf(target->data_dir, sizeof(target->data_dir), UR0_SCNT_DIR);
         if (partition_is_mounted("ur0:")) {
             target->free_space_bytes = 1024ULL * 1024ULL * 512ULL;
             return 0;
@@ -123,7 +123,7 @@ int storage_configure_target(StorageMedium medium, StorageTarget *target) {
     }
 
     target->medium = STORAGE_UNKNOWN;
-    snprintf(target->itls_dir, sizeof(target->itls_dir), UX0_ITLS_DIR);
+    snprintf(target->data_dir, sizeof(target->data_dir), UX0_SCNT_DIR);
     return -1;
 }
 
@@ -148,7 +148,7 @@ int storage_detect_target(StorageTarget *target) {
     }
 
     target->medium = STORAGE_UNKNOWN;
-    snprintf(target->itls_dir, sizeof(target->itls_dir), UX0_ITLS_DIR);
+    snprintf(target->data_dir, sizeof(target->data_dir), UX0_SCNT_DIR);
     return -1;
 }
 

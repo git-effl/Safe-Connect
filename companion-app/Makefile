@@ -1,10 +1,10 @@
 #
-# Safe-iTLS-Enso Companion App Makefile
+# Safe-Connect Companion App Makefile
 # VitaSDK Toolchain Build Specification
 #
 
-TITLE_ID = ITLS00001
-TARGET   = Safe-iTLS-Companion
+TITLE_ID = SCNT00001
+TARGET   = Safe-Connect-Companion
 SOURCES  = src/main.c \
            src/debug_screen.c \
            src/storage.c \
@@ -14,7 +14,7 @@ SOURCES  = src/main.c \
            src/fs_extractor.c
 
 OBJS     = $(SOURCES:.c=.o)
-HELPER   = helper/itls_ushelper.skprx
+HELPER   = helper/safeconnect_ushelper.skprx
 
 LIBS     = -lSceDisplay_stub \
            -lSceNet_stub \
@@ -38,7 +38,7 @@ $(HELPER):
 
 $(TARGET).vpk: eboot.bin param.sfo $(HELPER)
 	vita-pack-vpk -s param.sfo -b eboot.bin \
-		-a $(HELPER)=itls_ushelper.skprx \
+		-a $(HELPER)=safeconnect_ushelper.skprx \
 		-a sce_sys/livearea/contents/template.xml=sce_sys/livearea/contents/template.xml \
 		$@
 
@@ -52,7 +52,7 @@ $(TARGET).elf: $(OBJS)
 	$(CC) $(LDFLAGS) $^ $(LIBS) -o $@
 
 param.sfo:
-	vita-mksfoex -s TITLE_ID=$(TITLE_ID) "Safe-iTLS Companion" param.sfo
+	vita-mksfoex -s TITLE_ID=$(TITLE_ID) "Safe-Connect Companion" param.sfo
 
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@

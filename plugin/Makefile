@@ -1,9 +1,9 @@
 #
-# Safe-iTLS-Enso Kernel Plugin Makefile
-# Produces itls.skprx (taiHEN Kernel Module)
+# Safe-Connect Kernel Plugin Makefile
+# Produces safeconnect.skprx (taiHEN Kernel Module)
 #
 
-TARGET   = itls
+TARGET   = safeconnect
 OBJS     = src/main.o src/redirect.o
 
 LIBS     = -ltaihenForKernel_stub \

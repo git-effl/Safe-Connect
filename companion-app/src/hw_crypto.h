@@ -22,7 +22,7 @@ typedef struct {
 } HwCryptoStats;
 
 /**
- * @brief Loads the temporary kernel helper (itls_ushelper.skprx) scoped to
+ * @brief Loads the temporary kernel helper (safeconnect_ushelper.skprx) scoped to
  * this process PID so SceSblSsUpdateMgr can decrypt SPKGs in F00D hardware.
  * @return 0 on success, negative Vita/taiHEN error code on failure.
  */
@@ -51,7 +51,7 @@ int hw_crypto_decrypt_spkg(uint32_t pkg_type,
 void hw_crypto_get_stats(HwCryptoStats *stats);
 
 /**
- * @brief Immediately unloads itls_ushelper.skprx and removes any temporary copy.
+ * @brief Immediately unloads safeconnect_ushelper.skprx and removes any temporary copy.
  */
 void hw_crypto_term(void);
 

@@ -1,5 +1,5 @@
 /*
- * Clean-room temporary kernel helper for Safe-iTLS-Enso Companion App.
+ * Clean-room temporary kernel helper for Safe-Connect Companion App.
  *
  * Loaded solely during official PSVUPDAT.PUP vs0 SPKG extraction and
  * immediately stopped & unloaded right after extraction completes.

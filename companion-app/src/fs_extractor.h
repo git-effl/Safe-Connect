@@ -20,7 +20,7 @@ typedef void (*FsExtractFileCallback)(uint32_t index, uint32_t total,
 
 /**
  * @brief Parses a decrypted vs0 partition image (FAT16/FAT32/exFAT) and writes
- * strictly ONLY the exact 13 target iTLS files into output_dir:
+ * strictly ONLY the exact 13 target Safe-Connect files into output_dir:
  *   1. sys/external/libssl.suprx               -> <output_dir>/libssl.suprx
  *   2. sys/external/libhttp.suprx              -> <output_dir>/libhttp.suprx
  *   3. data/external/cert/CA_LIST.cer          -> <output_dir>/CA_LIST.cer

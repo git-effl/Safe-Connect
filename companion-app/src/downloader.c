@@ -277,7 +277,7 @@ int downloader_fetch_pup(const char *url, const char *destination_path,
             goto fail;
         }
 
-        int rid = sceNetResolverCreate("itls_dns", NULL, 0);
+        int rid = sceNetResolverCreate("scnt_dns", NULL, 0);
         if (rid < 0) {
             progress.status = DOWNLOAD_STATUS_ERROR;
             progress.error_code = rid;
@@ -298,7 +298,7 @@ int downloader_fetch_pup(const char *url, const char *destination_path,
             goto fail;
         }
 
-        sock = sceNetSocket("itls_http", SCE_NET_AF_INET, SCE_NET_SOCK_STREAM, 0);
+        sock = sceNetSocket("scnt_http", SCE_NET_AF_INET, SCE_NET_SOCK_STREAM, 0);
         if (sock < 0) {
             progress.status = DOWNLOAD_STATUS_ERROR;
             progress.error_code = sock;
@@ -327,7 +327,7 @@ int downloader_fetch_pup(const char *url, const char *destination_path,
         int req_len = snprintf(req_buf, sizeof(req_buf),
                                "GET %s HTTP/1.1\r\n"
                                "Host: %s\r\n"
-                               "User-Agent: Safe-iTLS-Companion/1.3.0\r\n"
+                               "User-Agent: Safe-Connect-Companion/1.4.0\r\n"
                                "Accept: */*\r\n"
                                "Connection: close\r\n"
                                "\r\n",

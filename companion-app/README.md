@@ -1,4 +1,4 @@
-# Safe-iTLS-Enso Companion App (`Safe-iTLS-Companion.vpk`)
+# Safe-Connect Companion App (`Safe-Connect-Companion.vpk`)
 
 A dedicated PlayStation Vita homebrew installer that downloads the official firmware update package from Sony's servers and extracts the required modern TLS, WebCore, and PSN modules strictly using the PS Vita's on-chip **F00D Security Processor** (`update_service_sm`) via `SceSblSsUpdateMgr`, completely avoiding software AES keys.
 
@@ -6,7 +6,7 @@ A dedicated PlayStation Vita homebrew installer that downloads the official firm
 
 ## Targeted Files (Strict 13-File Filter)
 
-The companion installer selectively extracts ONLY the following 13 critical files into the selected redirection folder (`uma0:/data/itls`, `ux0:/data/itls`, or `ur0:/data/itls`):
+The companion installer selectively extracts ONLY the following 13 critical files into the selected redirection folder (`uma0:/data/safeconnect`, `ux0:/data/safeconnect`, or `ur0:/data/safeconnect`):
 
 | # | Original System Path | Extracted Filename on Card | Functionality |
 |---|----------------------|----------------------------|---------------|
@@ -32,7 +32,7 @@ The companion installer selectively extracts ONLY the following 13 critical file
 
 - **F00D `update_service_sm`:** Hardware SPKG decryption via `SceSblSsUpdateMgr` (`sceSblUsExtractSpackage`).
 - **Zero Key Exposure:** Plaintext keys are never stored or held in userland or kernel RAM. Decryption occurs inside the security processor silicon.
-- **PID-Scoped Temporary Helper:** `itls_ushelper.skprx` runs strictly while extracting and is immediately stopped and unloaded afterward.
+- **PID-Scoped Temporary Helper:** `safeconnect_ushelper.skprx` runs strictly while extracting and is immediately stopped and unloaded afterward.
 
 ---
 
@@ -51,4 +51,4 @@ http://deu01.psv.update.playstation.net/update/psv/image/2022_0209/rel_f2c7b12fe
 cd companion-app
 make
 ```
-Produces `Safe-iTLS-Companion.vpk`.
+Produces `Safe-Connect-Companion.vpk`.

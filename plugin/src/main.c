@@ -1,6 +1,6 @@
 /*
- * Clean-room silent taiHEN kernel plugin for Safe-iTLS-Enso.
- * Intercepts module loading and file/stat opens strictly for the exact 13 target iTLS files:
+ * Clean-room silent taiHEN kernel plugin for Safe-Connect.
+ * Intercepts module loading and file/stat opens strictly for the exact 13 target files:
  *   1. vs0:sys/external/libssl.suprx
  *   2. vs0:sys/external/libhttp.suprx
  *   3. vs0:data/external/cert/CA_LIST.cer
@@ -27,7 +27,7 @@
 #include <taihen.h>
 #include "redirect.h"
 
-#define PLUGIN_NAME    "Safe-iTLS-Enso Kernel Plugin"
+#define PLUGIN_NAME    "Safe-Connect Kernel Plugin"
 #define PLUGIN_VERSION "1.4.0"
 
 /* Verified VitaSDK kernel/user library & function NIDs (FW 3.60 / 3.63-3.74) */
@@ -377,7 +377,7 @@ int module_start(SceSize args, void *argp) {
         s_active_mod_thids[i] = -1;
         s_active_io_thids[i] = -1;
     }
-    s_slot_mutex = ksceKernelCreateMutex("itls_slot_mtx", 0, 0, NULL);
+    s_slot_mutex = ksceKernelCreateMutex("scnt_slot_mtx", 0, 0, NULL);
 
     redirect_init();
 
@@ -495,7 +495,7 @@ int module_start(SceSize args, void *argp) {
         _sceIoGetstat_patched
     );
 
-    /* Optional sandbox ACL hooks scoped strictly while opening a matched iTLS file */
+    /* Optional sandbox ACL hooks scoped strictly while opening a matched Safe-Connect file */
     s_hook_io_ac_ms_drv = taiHookFunctionImportForKernel(
         KERNEL_PID, &s_ref_io_ac_ms_drv, "SceIofilemgr", TAI_ANY_LIBRARY,
         NID_ACMGR_ALLOW_MS_MOUNT_DRV, io_ac_ms_drv_patched);

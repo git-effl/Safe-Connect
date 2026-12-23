@@ -5,7 +5,7 @@
  *  1. Parse exact 0x80-byte SCEUF PupHeader and 32-byte PupEntry table.
  *  2. Identify vs0 SPKG entries (sce_type == 3, SpkgHeader.pkg_type == 0xA).
  *  3. Decrypt each vs0 SPKG chunk strictly in F00D hardware via hw_crypto_decrypt_spkg
- *     (SceSblSsUpdateMgr + temporary scoped itls_ushelper.skprx; zero software keys).
+ *     (SceSblSsUpdateMgr + temporary scoped safeconnect_ushelper.skprx; zero software keys).
  *  4. Inflate if zlib-compressed and assemble <output_dir>/vs0.img at SpkgHeader.offset.
  *  5. Immediately unload temporary kernel helper, extract ONLY the 13 target files
  *     from vs0.img via fs_extractor, and delete temporary vs0.img and PSVUPDAT.PUP.
@@ -539,7 +539,7 @@ int pup_extract_target_modules(const char *pup_path, const char *output_dir,
         return result;
     }
 
-    /* Extract strictly ONLY the 13 target iTLS files from vs0.img */
+    /* Extract strictly ONLY the 13 target Safe-Connect files from vs0.img */
     FsProgressBridge bridge;
     bridge.cb = callback;
     bridge.userdata = userdata;

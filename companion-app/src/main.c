@@ -28,12 +28,12 @@ static char s_status_line[128] = "Select a partition and press (X) to install.";
 
 static const char *get_choice_label(StoragePartitionChoice choice) {
     if (choice == PARTITION_CHOICE_UMA0) {
-        return "uma0:/data/itls";
+        return "uma0:/data/safeconnect";
     }
     if (choice == PARTITION_CHOICE_UR0) {
-        return "ur0:/data/itls";
+        return "ur0:/data/safeconnect";
     }
-    return "ux0:/data/itls";
+    return "ux0:/data/safeconnect";
 }
 
 static void on_download_progress(const DownloadProgress *progress, void *userdata) {
@@ -75,17 +75,17 @@ static void on_extract_progress(const PupExtractProgress *progress, void *userda
 
 static void draw_partition_menu(void) {
     psvDebugScreenClear(0x000000);
-    psvDebugScreenPrintf("Safe-iTLS Installer (v1.3.0)\n");
-    psvDebugScreenPrintf("----------------------------\n\n");
+    psvDebugScreenPrintf("Safe-Connect Installer (v1.4.0)\n");
+    psvDebugScreenPrintf("-------------------------------\n\n");
 
-    psvDebugScreenPrintf("Where do you want to install iTLS files?\n\n");
-    psvDebugScreenPrintf("  %s uma0:/data/itls  (SD2Vita / USB)   [%s]\n",
+    psvDebugScreenPrintf("Where do you want to install Safe-Connect files?\n\n");
+    psvDebugScreenPrintf("  %s uma0:/data/safeconnect (SD2Vita / USB)   [%s]\n",
                          (s_choice == PARTITION_CHOICE_UMA0) ? ">" : " ",
                          s_avail.uma0_mounted ? "READY" : "NOT FOUND");
-    psvDebugScreenPrintf("  %s ux0:/data/itls   (Memory Card)     [%s]\n",
+    psvDebugScreenPrintf("  %s ux0:/data/safeconnect  (Memory Card)     [%s]\n",
                          (s_choice == PARTITION_CHOICE_UX0) ? ">" : " ",
                          s_avail.ux0_mounted ? "READY" : "NOT FOUND");
-    psvDebugScreenPrintf("  %s ur0:/data/itls   (Internal Memory) [%s]\n\n",
+    psvDebugScreenPrintf("  %s ur0:/data/safeconnect  (Internal Memory) [%s]\n\n",
                          (s_choice == PARTITION_CHOICE_UR0) ? ">" : " ",
                          s_avail.ur0_mounted ? "READY" : "NOT FOUND");
 
@@ -118,12 +118,12 @@ static void run_installer(StoragePartitionChoice choice) {
     }
 
     psvDebugScreenClear(0x000000);
-    psvDebugScreenPrintf("Safe-iTLS Installer\n");
-    psvDebugScreenPrintf("-------------------\n\n");
-    psvDebugScreenPrintf("  Destination: %s\n\n", target.itls_dir);
+    psvDebugScreenPrintf("Safe-Connect Installer\n");
+    psvDebugScreenPrintf("----------------------\n\n");
+    psvDebugScreenPrintf("  Destination: %s\n\n", target.data_dir);
 
-    storage_make_dir_recursive(target.itls_dir);
-    snprintf(s_pup_path, sizeof(s_pup_path), "%s/PSVUPDAT.PUP", target.itls_dir);
+    storage_make_dir_recursive(target.data_dir);
+    snprintf(s_pup_path, sizeof(s_pup_path), "%s/PSVUPDAT.PUP", target.data_dir);
 
     s_state = INSTALLER_STATE_DOWNLOADING;
     int dl_res = downloader_fetch_pup(OFFICIAL_PUP_URL, s_pup_path, on_download_progress, NULL);
@@ -138,15 +138,15 @@ static void run_installer(StoragePartitionChoice choice) {
     psvDebugScreenPrintf("\n  Extracting TLS files...\n");
     s_state = INSTALLER_STATE_EXTRACTING_HW;
 
-    if (pup_extract_target_modules(s_pup_path, target.itls_dir, on_extract_progress, NULL) < 0) {
+    if (pup_extract_target_modules(s_pup_path, target.data_dir, on_extract_progress, NULL) < 0) {
         psvDebugScreenPrintf("\n  Installation failed.\n\n");
         psvDebugScreenPrintf("  [TRIANGLE] Back    [START/O] Exit\n");
         s_state = INSTALLER_STATE_ERROR;
         return;
     }
 
-    psvDebugScreenPrintf("\n  Done! Files installed to %s\n", target.itls_dir);
-    psvDebugScreenPrintf("  Enable ur0:tai/itls.skprx and reboot your Vita.\n\n");
+    psvDebugScreenPrintf("\n  Done! Files installed to %s\n", target.data_dir);
+    psvDebugScreenPrintf("  Enable ur0:tai/safeconnect.skprx and reboot your Vita.\n\n");
     psvDebugScreenPrintf("  [TRIANGLE] Back    [START/O] Exit\n");
 
     s_state = INSTALLER_STATE_SUCCESS;

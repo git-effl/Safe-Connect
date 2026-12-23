@@ -1,9 +1,9 @@
 #
-# Safe-iTLS-Enso Hardware SPKG Decrypt Helper Makefile
-# Produces itls_ushelper.skprx (temporary kernel helper loaded only during PUP extraction)
+# Safe-Connect Hardware SPKG Decrypt Helper Makefile
+# Produces safeconnect_ushelper.skprx (temporary kernel helper loaded only during PUP extraction)
 #
 
-TARGET   = itls_ushelper
+TARGET   = safeconnect_ushelper
 OBJS     = src/main.o
 
 LIBS     = -ltaihenForKernel_stub \

@@ -1,5 +1,5 @@
 /*
- * Clean-room path filter & storage resolver for Safe-iTLS-Enso kernel plugin.
+ * Clean-room path filter & storage resolver for Safe-Connect kernel plugin.
  * Thread-safe and silent (zero debug printing).
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -179,13 +179,13 @@ static void refresh_storage_locked(void) {
     char test_path[MAX_PATH_LEN];
 
     for (int i = 0; i < TARGET_FILE_COUNT; i++) {
-        snprintf(test_path, sizeof(test_path), "%s/%s", SD2VITA_ITLS_DIR, s_status.items[i].card_filename);
+        snprintf(test_path, sizeof(test_path), "%s/%s", SD2VITA_SCNT_DIR, s_status.items[i].card_filename);
         bool on_uma0 = file_exists_kernel(test_path);
 
-        snprintf(test_path, sizeof(test_path), "%s/%s", MEMCARD_ITLS_DIR, s_status.items[i].card_filename);
+        snprintf(test_path, sizeof(test_path), "%s/%s", MEMCARD_SCNT_DIR, s_status.items[i].card_filename);
         bool on_ux0 = file_exists_kernel(test_path);
 
-        snprintf(test_path, sizeof(test_path), "%s/%s", INTERNAL_ITLS_DIR, s_status.items[i].card_filename);
+        snprintf(test_path, sizeof(test_path), "%s/%s", INTERNAL_SCNT_DIR, s_status.items[i].card_filename);
         bool on_ur0 = file_exists_kernel(test_path);
 
         s_status.items[i].uma0_available = on_uma0;
@@ -202,16 +202,16 @@ static void refresh_storage_locked(void) {
     if (mounted_targets > 1) {
         s_status.active_target = REDIRECT_TARGET_BOTH;
         snprintf(s_status.base_dir, sizeof(s_status.base_dir), "%s",
-                 (uma0_count > 0) ? SD2VITA_ITLS_DIR : MEMCARD_ITLS_DIR);
+                 (uma0_count > 0) ? SD2VITA_SCNT_DIR : MEMCARD_SCNT_DIR);
     } else if (uma0_count > 0) {
         s_status.active_target = REDIRECT_TARGET_SD2VITA;
-        snprintf(s_status.base_dir, sizeof(s_status.base_dir), "%s", SD2VITA_ITLS_DIR);
+        snprintf(s_status.base_dir, sizeof(s_status.base_dir), "%s", SD2VITA_SCNT_DIR);
     } else if (ux0_count > 0) {
         s_status.active_target = REDIRECT_TARGET_MEMCARD;
-        snprintf(s_status.base_dir, sizeof(s_status.base_dir), "%s", MEMCARD_ITLS_DIR);
+        snprintf(s_status.base_dir, sizeof(s_status.base_dir), "%s", MEMCARD_SCNT_DIR);
     } else if (ur0_count > 0) {
         s_status.active_target = REDIRECT_TARGET_INTERNAL;
-        snprintf(s_status.base_dir, sizeof(s_status.base_dir), "%s", INTERNAL_ITLS_DIR);
+        snprintf(s_status.base_dir, sizeof(s_status.base_dir), "%s", INTERNAL_SCNT_DIR);
     }
 
     s_probe_thid = -1;
@@ -234,7 +234,7 @@ void redirect_refresh_storage(void) {
 
 int redirect_init(void) {
     if (s_mutex < 0) {
-        s_mutex = ksceKernelCreateMutex("itls_redir_mtx", 0, 0, NULL);
+        s_mutex = ksceKernelCreateMutex("scnt_redir_mtx", 0, 0, NULL);
     }
     redirect_refresh_storage();
     return 0;
@@ -304,24 +304,24 @@ bool redirect_resolve_path(const char *orig_path, char *output_path, size_t max_
         refresh_storage_locked();
     }
 
-    /* Priority 1: uma0:data/itls (SD2Vita / USB) */
+    /* Priority 1: uma0:data/safeconnect (SD2Vita / USB) */
     if (s_status.items[matched_idx].uma0_available) {
         snprintf(output_path, max_len, "%s/%s",
-                 SD2VITA_ITLS_DIR, s_status.items[matched_idx].card_filename);
+                 SD2VITA_SCNT_DIR, s_status.items[matched_idx].card_filename);
         s_status.items[matched_idx].redirect_count++;
         s_status.total_redirects++;
         redirected = true;
     } else if (s_status.items[matched_idx].ux0_available) {
-        /* Priority 2: ux0:data/itls (Memory Card / ux0:) */
+        /* Priority 2: ux0:data/safeconnect (Memory Card / ux0:) */
         snprintf(output_path, max_len, "%s/%s",
-                 MEMCARD_ITLS_DIR, s_status.items[matched_idx].card_filename);
+                 MEMCARD_SCNT_DIR, s_status.items[matched_idx].card_filename);
         s_status.items[matched_idx].redirect_count++;
         s_status.total_redirects++;
         redirected = true;
     } else if (s_status.items[matched_idx].ur0_available) {
-        /* Priority 3: ur0:data/itls (Internal Storage) */
+        /* Priority 3: ur0:data/safeconnect (Internal Storage) */
         snprintf(output_path, max_len, "%s/%s",
-                 INTERNAL_ITLS_DIR, s_status.items[matched_idx].card_filename);
+                 INTERNAL_SCNT_DIR, s_status.items[matched_idx].card_filename);
         s_status.items[matched_idx].redirect_count++;
         s_status.total_redirects++;
         redirected = true;

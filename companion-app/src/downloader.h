@@ -41,7 +41,7 @@ int downloader_init(void);
  * @brief Download official PUP firmware file from PlayStation CDN directly to target destination.
  *
  * @param url Remote HTTP/HTTPS URL (or pass NULL to use OFFICIAL_PUP_URL).
- * @param destination_path Target local file path (e.g. "ux0:/data/itls/PSVUPDAT.PUP").
+ * @param destination_path Target local file path (e.g. "ux0:/data/safeconnect/PSVUPDAT.PUP").
  * @param callback Progress update callback.
  * @param userdata User pointer passed back into callback.
  * @return 0 on success, negative error code on failure.

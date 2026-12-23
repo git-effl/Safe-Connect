@@ -1,6 +1,6 @@
 /*
  * Clean-room hardware SPKG decryption manager using PS Vita SceSblSsUpdateMgr
- * and the temporary scoped kernel helper (itls_ushelper.skprx).
+ * and the temporary scoped kernel helper (safeconnect_ushelper.skprx).
  * ZERO software AES keys are used.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -20,11 +20,11 @@
  * (from VitaSDK vita-headers include/psp2/update.h & db/360/SceSblUpdateMgr.yml).
  * Declared directly so compilation succeeds identically across 2017-2026+ VitaSDK releases.
  */
-#define ITLS_SPACKAGE_REQUEST_EXTRACT            3
-#define ITLS_SPACKAGE_STATE_COMPLETED            5U
-#define ITLS_SPACKAGE_FLAGS_SKIP_SYSVER_CHECK    0x00000005U
+#define SCNT_SPACKAGE_REQUEST_EXTRACT            3
+#define SCNT_SPACKAGE_STATE_COMPLETED            5U
+#define SCNT_SPACKAGE_FLAGS_SKIP_SYSVER_CHECK    0x00000005U
 
-typedef struct ItlsSpackageArgs {
+typedef struct ScntSpackageArgs {
     SceSize size;
     SceUInt32 package_type;
     void *buffer;
@@ -35,16 +35,16 @@ typedef struct ItlsSpackageArgs {
     SceInt32 *request_result;
     SceUInt32 *request_state;
     SceUInt32 *written_rate;
-} ItlsSpackageArgs;
+} ScntSpackageArgs;
 
 int sceSblUsAllocateBuffer(SceSize size, void **user_buffer);
-int sceSblUsExtractSpackage(int package_type, const ItlsSpackageArgs *args, int *request_id);
-int sceSblUsGetExtractSpackage(int request_type, int request_id, ItlsSpackageArgs *args);
-int sceSblUsGetStatus(int request_type, int request_id, const ItlsSpackageArgs *args);
+int sceSblUsExtractSpackage(int package_type, const ScntSpackageArgs *args, int *request_id);
+int sceSblUsGetExtractSpackage(int request_type, int request_id, ScntSpackageArgs *args);
+int sceSblUsGetStatus(int request_type, int request_id, const ScntSpackageArgs *args);
 int sceSblUsReleaseBuffer(void *user_buffer);
 
-#define TITLE_ID_STR            "ITLS00001"
-#define HELPER_TMP_COPY_PATH    "ux0:data/itls_ushelper_tmp.skprx"
+#define TITLE_ID_STR            "SCNT00001"
+#define HELPER_TMP_COPY_PATH    "ux0:data/safeconnect_ushelper_tmp.skprx"
 #define SPKG_POLL_TIMEOUT_MS    90000U
 #define ALIGN_4K(x)             (((x) + 0xFFFU) & ~0xFFFU)
 
@@ -54,7 +54,7 @@ static bool s_copied_tmp_helper = false;
 static HwCryptoStats s_stats;
 
 static int copy_app0_helper_to_tmp(const char *dst_path) {
-    SceUID in_fd = sceIoOpen("app0:itls_ushelper.skprx", SCE_O_RDONLY, 0);
+    SceUID in_fd = sceIoOpen("app0:safeconnect_ushelper.skprx", SCE_O_RDONLY, 0);
     if (in_fd < 0) {
         return in_fd;
     }
@@ -105,9 +105,9 @@ int hw_crypto_init(void) {
     SceUID pid = sceKernelGetProcessId();
 
     const char *candidates[] = {
-        "ux0:app/" TITLE_ID_STR "/itls_ushelper.skprx",
-        "uma0:app/" TITLE_ID_STR "/itls_ushelper.skprx",
-        "ux0:patch/" TITLE_ID_STR "/itls_ushelper.skprx"
+        "ux0:app/" TITLE_ID_STR "/safeconnect_ushelper.skprx",
+        "uma0:app/" TITLE_ID_STR "/safeconnect_ushelper.skprx",
+        "ux0:patch/" TITLE_ID_STR "/safeconnect_ushelper.skprx"
     };
 
     int last_err = -1;
@@ -195,13 +195,13 @@ int hw_crypto_decrypt_spkg(uint32_t pkg_type,
     SceUInt32 written_rate = 0;
     int req_id = 0;
 
-    ItlsSpackageArgs args;
+    ScntSpackageArgs args;
     memset(&args, 0, sizeof(args));
     args.size = sizeof(args);
     args.package_type = (SceUInt32)pkg_type;
     args.buffer = user_buf;
     args.buffer_size = alloc_size;
-    args.flags = ITLS_SPACKAGE_FLAGS_SKIP_SYSVER_CHECK;
+    args.flags = SCNT_SPACKAGE_FLAGS_SKIP_SYSVER_CHECK;
     args.sequence_number = &seq;
     args.request_result = &req_result;
     args.request_state = &req_state;
@@ -216,20 +216,20 @@ int hw_crypto_decrypt_spkg(uint32_t pkg_type,
 
     uint32_t waited_ms = 0;
     while (waited_ms < SPKG_POLL_TIMEOUT_MS) {
-        res = sceSblUsGetStatus(ITLS_SPACKAGE_REQUEST_EXTRACT, req_id, &args);
+        res = sceSblUsGetStatus(SCNT_SPACKAGE_REQUEST_EXTRACT, req_id, &args);
         if (res < 0) {
             if (out_error) *out_error = res;
             sceSblUsReleaseBuffer(user_buf);
             return res;
         }
-        if (req_state == ITLS_SPACKAGE_STATE_COMPLETED) {
+        if (req_state == SCNT_SPACKAGE_STATE_COMPLETED) {
             break;
         }
         sceKernelDelayThread(1000);
         waited_ms++;
     }
 
-    if (req_state != ITLS_SPACKAGE_STATE_COMPLETED) {
+    if (req_state != SCNT_SPACKAGE_STATE_COMPLETED) {
         if (out_error) *out_error = -3;
         sceSblUsReleaseBuffer(user_buf);
         return -3;
@@ -241,12 +241,12 @@ int hw_crypto_decrypt_spkg(uint32_t pkg_type,
         return req_result;
     }
 
-    ItlsSpackageArgs get_args;
+    ScntSpackageArgs get_args;
     memset(&get_args, 0, sizeof(get_args));
     get_args.size = sizeof(get_args);
     get_args.buffer = user_buf;
     get_args.buffer_size = alloc_size;
-    (void)sceSblUsGetExtractSpackage(ITLS_SPACKAGE_REQUEST_EXTRACT, req_id, &get_args);
+    (void)sceSblUsGetExtractSpackage(SCNT_SPACKAGE_REQUEST_EXTRACT, req_id, &get_args);
 
     const uint8_t *dec_ptr = (const uint8_t *)(get_args.buffer ? get_args.buffer : user_buf);
     size_t payload_offset = 0;

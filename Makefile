@@ -1,8 +1,8 @@
 #
-# Safe-iTLS-Enso Root Project Makefile
+# Safe-Connect Root Project Makefile
 # Builds both:
-#  1. plugin (itls.skprx - Kernel Redirection Plugin)
-#  2. companion-app (Safe-iTLS-Companion.vpk - Hardware Extractor)
+#  1. plugin (safeconnect.skprx - Kernel Redirection Plugin)
+#  2. companion-app (Safe-Connect-Companion.vpk - Hardware Extractor)
 #
 
 .PHONY: all plugin companion clean

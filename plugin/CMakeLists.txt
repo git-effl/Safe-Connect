@@ -8,20 +8,20 @@ if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
   endif()
 endif()
 
-project(itls C)
+project(safeconnect C)
 include("${VITASDK}/share/vita.cmake" REQUIRED)
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wl,-q -Wall -O3 -std=gnu99 -nostdlib")
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,max-page-size=0x10000 -Wl,-z,common-page-size=0x10000 -Wl,--defsym=__sce_headroom=0x10000")
 
-add_executable(itls
+add_executable(safeconnect
   src/main.c
   src/redirect.c
 )
 
-target_include_directories(itls PRIVATE src)
+target_include_directories(safeconnect PRIVATE src)
 
-target_link_libraries(itls
+target_link_libraries(safeconnect
   taihenForKernel_stub
   SceIofilemgrForDriver_stub
   SceSysclibForDriver_stub
@@ -29,4 +29,4 @@ target_link_libraries(itls
   SceSysmemForDriver_stub
 )
 
-vita_create_self(itls.skprx itls CONFIG exports.yml UNSAFE)
+vita_create_self(safeconnect.skprx safeconnect CONFIG exports.yml UNSAFE)

@@ -7,9 +7,9 @@
 
 #define PATH_MAX_LEN 256
 
-#define UMA0_ITLS_DIR "uma0:/data/itls"
-#define UX0_ITLS_DIR  "ux0:/data/itls"
-#define UR0_ITLS_DIR  "ur0:/data/itls"
+#define UMA0_SCNT_DIR "uma0:/data/safeconnect"
+#define UX0_SCNT_DIR  "ux0:/data/safeconnect"
+#define UR0_SCNT_DIR  "ur0:/data/safeconnect"
 
 typedef enum {
     STORAGE_UNKNOWN = 0,
@@ -19,9 +19,9 @@ typedef enum {
 } StorageMedium;
 
 typedef enum {
-    PARTITION_CHOICE_UMA0 = 0, /* Install to uma0:/data/itls */
-    PARTITION_CHOICE_UX0  = 1, /* Install to ux0:/data/itls */
-    PARTITION_CHOICE_UR0  = 2  /* Install to ur0:/data/itls */
+    PARTITION_CHOICE_UMA0 = 0, /* Install to uma0:/data/safeconnect */
+    PARTITION_CHOICE_UX0  = 1, /* Install to ux0:/data/safeconnect */
+    PARTITION_CHOICE_UR0  = 2  /* Install to ur0:/data/safeconnect */
 } StoragePartitionChoice;
 
 typedef struct {
@@ -33,7 +33,7 @@ typedef struct {
 typedef struct {
     StorageMedium medium;
     char root_path[16];           /* "ux0:", "uma0:", or "ur0:" */
-    char itls_dir[PATH_MAX_LEN];  /* "ux0:/data/itls", "uma0:/data/itls", or "ur0:/data/itls" */
+    char data_dir[PATH_MAX_LEN];  /* "ux0:/data/safeconnect", "uma0:/data/safeconnect", or "ur0:/data/safeconnect" */
     uint64_t free_space_bytes;
     uint64_t total_space_bytes;
     bool is_sd2vita;

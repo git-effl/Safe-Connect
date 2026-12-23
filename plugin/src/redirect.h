@@ -8,9 +8,9 @@
 #define MAX_PATH_LEN 256
 
 /* Storage medium priority paths */
-#define SD2VITA_ITLS_DIR  "uma0:data/itls"
-#define MEMCARD_ITLS_DIR  "ux0:data/itls"
-#define INTERNAL_ITLS_DIR "ur0:data/itls"
+#define SD2VITA_SCNT_DIR  "uma0:data/safeconnect"
+#define MEMCARD_SCNT_DIR  "ux0:data/safeconnect"
+#define INTERNAL_SCNT_DIR "ur0:data/safeconnect"
 
 /*
  * The EXACT 13 target files allowed for redirection:
@@ -45,9 +45,9 @@ typedef struct {
 
 typedef enum {
     REDIRECT_TARGET_NONE = 0,
-    REDIRECT_TARGET_SD2VITA,   /* uma0:data/itls */
-    REDIRECT_TARGET_MEMCARD,   /* ux0:data/itls */
-    REDIRECT_TARGET_INTERNAL,  /* ur0:data/itls */
+    REDIRECT_TARGET_SD2VITA,   /* uma0:data/safeconnect */
+    REDIRECT_TARGET_MEMCARD,   /* ux0:data/safeconnect */
+    REDIRECT_TARGET_INTERNAL,  /* ur0:data/safeconnect */
     REDIRECT_TARGET_BOTH       /* Present on multiple partitions */
 } RedirectTarget;
 
@@ -60,7 +60,7 @@ typedef struct {
 } RedirectStatus;
 
 /**
- * @brief Initialize redirect table, mutex, and probe uma0:, ux0:, and ur0: data/itls.
+ * @brief Initialize redirect table, mutex, and probe uma0:, ux0:, and ur0: data/safeconnect.
  */
 int redirect_init(void);
 
@@ -72,7 +72,7 @@ void redirect_term(void);
 /**
  * @brief Checks if given path targets one of the EXACT 13 allowed files.
  * Thread-safe via kernel mutex and per-thread re-entrancy guard.
- * Checks uma0:data/itls, then ux0:data/itls, then ur0:data/itls,
+ * Checks uma0:data/safeconnect, then ux0:data/safeconnect, then ur0:data/safeconnect,
  * and falls back safely to vs0: if none hold the file.
  */
 bool redirect_resolve_path(const char *orig_path, char *output_path, size_t max_len);

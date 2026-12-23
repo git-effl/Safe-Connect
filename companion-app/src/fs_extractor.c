@@ -1,6 +1,6 @@
 /*
  * Clean-room FAT16 / FAT32 / exFAT partition reader for decrypted PS Vita vs0.img.
- * Extracts strictly ONLY the 13 target iTLS files directly from disk image without
+ * Extracts strictly ONLY the 13 target Safe-Connect files directly from disk image without
  * loading the entire 117 MB partition into RAM.
  *
  * Supports:

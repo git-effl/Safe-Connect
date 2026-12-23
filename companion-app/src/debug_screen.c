@@ -153,7 +153,7 @@ int psvDebugScreenInit(void) {
         return 0;
     }
 
-    s_fb_uid = sceKernelAllocMemBlock("safe_itls_fb",
+    s_fb_uid = sceKernelAllocMemBlock("safe_connect_fb",
                                       SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
                                       FB_MEM_SIZE,
                                       NULL);
