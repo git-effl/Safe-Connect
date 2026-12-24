@@ -41,12 +41,14 @@
 #define NID_ACMGR_GET_PAID_KERNEL             0x7C2AF978
 #define NID_ACMGR_IS_ROOT_DRIVER              0x0948F41C
 #define NID_ACMGR_IS_ROOT_KERNEL              0x31C23B66
+#define NID_ACMGR_IS_SCESHELL_DRIVER          0x991FDC15
+#define NID_ACMGR_IS_SCESHELL_KERNEL          0xF9FEF5F0
 
 #define SCE_SBL_SM_COMM_FID_SM_AUTH_SPKG      0x40002U
 #define SCE_SBL_ERROR_SL_ESYSVER              ((int)0x800F0237U)
 #define SCE_UPDATER_AUTH_ID                   0x2800800000000002ULL
 
-#define MAX_HELPER_HOOKS 22
+#define MAX_HELPER_HOOKS 24
 
 static SceUID s_target_pid = -1;
 static SceUID s_hooks[MAX_HELPER_HOOKS];
@@ -98,6 +100,8 @@ DEFINE_PID_BOOL_HOOK(14, hook_is_ms_mount_drv)
 DEFINE_PID_BOOL_HOOK(15, hook_is_ms_mount_krn)
 DEFINE_PID_BOOL_HOOK(20, hook_is_root_drv)
 DEFINE_PID_BOOL_HOOK(21, hook_is_root_krn)
+DEFINE_PID_BOOL_HOOK(22, hook_is_sceshell_drv)
+DEFINE_PID_BOOL_HOOK(23, hook_is_sceshell_krn)
 
 static int hook_is_devmode_drv(void) {
     int orig = TAI_CONTINUE(int, s_refs[10]);
@@ -166,6 +170,8 @@ static const HelperHookSpec k_hook_specs[] = {
     { 19, NID_ACMGR_GET_PAID_KERNEL,           (const void *)hook_get_paid_krn },
     { 20, NID_ACMGR_IS_ROOT_DRIVER,            (const void *)hook_is_root_drv },
     { 21, NID_ACMGR_IS_ROOT_KERNEL,            (const void *)hook_is_root_krn },
+    { 22, NID_ACMGR_IS_SCESHELL_DRIVER,        (const void *)hook_is_sceshell_drv },
+    { 23, NID_ACMGR_IS_SCESHELL_KERNEL,        (const void *)hook_is_sceshell_krn },
 };
 
 static void release_all_hooks(void) {

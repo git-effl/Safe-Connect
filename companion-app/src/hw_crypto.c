@@ -103,6 +103,9 @@ int hw_crypto_init(void) {
     s_copied_tmp_helper = false;
 
     SceUID pid = sceKernelGetProcessId();
+    if (pid <= 0) {
+        return (pid < 0) ? pid : -1;
+    }
 
     const char *candidates[] = {
         "ux0:app/" TITLE_ID_STR "/safeconnect_ushelper.skprx",
@@ -159,14 +162,20 @@ static uint64_t read_le64(const uint8_t *p) {
     return lo | (hi << 32);
 }
 
-int hw_crypto_decrypt_spkg(uint32_t pkg_type,
-                           const uint8_t *spkg_data, size_t spkg_size,
-                           uint8_t *out_buf, size_t out_max,
-                           size_t *out_written, int *out_error) {
-    if (out_written) *out_written = 0;
+int hw_crypto_alloc_buffer(size_t size, void **out_buf, size_t *out_alloc_size,
+                           int *out_error, char *out_diag, size_t out_diag_max) {
+    if (out_buf) *out_buf = NULL;
+    if (out_alloc_size) *out_alloc_size = 0;
     if (out_error) *out_error = 0;
+    if (out_diag && out_diag_max > 0) out_diag[0] = '\0';
 
-    if (!spkg_data || spkg_size < 0x480U || !out_buf || out_max == 0) {
+    if (!out_buf || size == 0 || size > (64U * 1024U * 1024U)) {
+        if (out_error) *out_error = -1;
+        if (out_diag && out_diag_max > 0) {
+            snprintf(out_diag, out_diag_max,
+                     "bad size 0x%X (max 0x%X)",
+                     (unsigned int)size, 64U * 1024U * 1024U);
+        }
         return -1;
     }
 
@@ -174,20 +183,51 @@ int hw_crypto_decrypt_spkg(uint32_t pkg_type,
         int init_res = hw_crypto_init();
         if (init_res < 0) {
             if (out_error) *out_error = init_res;
+            if (out_diag && out_diag_max > 0) {
+                snprintf(out_diag, out_diag_max, "init 0x%08X", (unsigned int)init_res);
+            }
             return init_res;
         }
     }
 
-    SceSize alloc_size = (SceSize)ALIGN_4K(spkg_size);
+    SceSize alloc_size = (SceSize)ALIGN_4K(size);
     void *user_buf = NULL;
     int res = sceSblUsAllocateBuffer(alloc_size, &user_buf);
     if (res < 0 || !user_buf) {
-        if (out_error) *out_error = (res < 0) ? res : -2;
-        return (res < 0) ? res : -2;
+        int err = (res < 0) ? res : -2;
+        if (out_error) *out_error = err;
+        if (out_diag && out_diag_max > 0) {
+            snprintf(out_diag, out_diag_max,
+                     "alloc res=0x%08X buf=%p sz=0x%X",
+                     (unsigned int)res, user_buf, (unsigned int)alloc_size);
+        }
+        return err;
     }
 
-    memset(user_buf, 0, alloc_size);
-    memcpy(user_buf, spkg_data, spkg_size);
+    *out_buf = user_buf;
+    if (out_alloc_size) *out_alloc_size = (size_t)alloc_size;
+    return 0;
+}
+
+int hw_crypto_decrypt_spkg_inplace(uint32_t pkg_type,
+                                   void *user_buf, size_t alloc_size, size_t spkg_size,
+                                   const uint8_t **out_payload, size_t *out_payload_size,
+                                   int *out_error, char *out_diag, size_t out_diag_max) {
+    if (out_payload) *out_payload = NULL;
+    if (out_payload_size) *out_payload_size = 0;
+    if (out_error) *out_error = 0;
+    if (out_diag && out_diag_max > 0) out_diag[0] = '\0';
+
+    if (!user_buf || alloc_size == 0 || spkg_size < 0x480U || spkg_size > alloc_size ||
+        !out_payload || !out_payload_size) {
+        if (out_error) *out_error = -1;
+        if (out_diag && out_diag_max > 0) {
+            snprintf(out_diag, out_diag_max,
+                     "bad args sz=0x%X alloc=0x%X",
+                     (unsigned int)spkg_size, (unsigned int)alloc_size);
+        }
+        return -1;
+    }
 
     SceUInt32 seq = 0;
     SceInt32 req_result = 0;
@@ -200,17 +240,21 @@ int hw_crypto_decrypt_spkg(uint32_t pkg_type,
     args.size = sizeof(args);
     args.package_type = (SceUInt32)pkg_type;
     args.buffer = user_buf;
-    args.buffer_size = alloc_size;
+    args.buffer_size = (SceSize)alloc_size;
     args.flags = SCNT_SPACKAGE_FLAGS_SKIP_SYSVER_CHECK;
     args.sequence_number = &seq;
     args.request_result = &req_result;
     args.request_state = &req_state;
     args.written_rate = &written_rate;
 
-    res = sceSblUsExtractSpackage((int)pkg_type, &args, &req_id);
+    int res = sceSblUsExtractSpackage((int)pkg_type, &args, &req_id);
     if (res < 0) {
         if (out_error) *out_error = res;
-        sceSblUsReleaseBuffer(user_buf);
+        if (out_diag && out_diag_max > 0) {
+            snprintf(out_diag, out_diag_max,
+                     "extract res=0x%08X req=%d sz=0x%X",
+                     (unsigned int)res, req_id, (unsigned int)alloc_size);
+        }
         return res;
     }
 
@@ -219,7 +263,11 @@ int hw_crypto_decrypt_spkg(uint32_t pkg_type,
         res = sceSblUsGetStatus(SCNT_SPACKAGE_REQUEST_EXTRACT, req_id, &args);
         if (res < 0) {
             if (out_error) *out_error = res;
-            sceSblUsReleaseBuffer(user_buf);
+            if (out_diag && out_diag_max > 0) {
+                snprintf(out_diag, out_diag_max,
+                         "status res=0x%08X st=%u rr=0x%08X",
+                         (unsigned int)res, (unsigned int)req_state, (unsigned int)req_result);
+            }
             return res;
         }
         if (req_state == SCNT_SPACKAGE_STATE_COMPLETED) {
@@ -231,13 +279,21 @@ int hw_crypto_decrypt_spkg(uint32_t pkg_type,
 
     if (req_state != SCNT_SPACKAGE_STATE_COMPLETED) {
         if (out_error) *out_error = -3;
-        sceSblUsReleaseBuffer(user_buf);
+        if (out_diag && out_diag_max > 0) {
+            snprintf(out_diag, out_diag_max,
+                     "timeout st=%u rr=0x%08X rate=%u",
+                     (unsigned int)req_state, (unsigned int)req_result, (unsigned int)written_rate);
+        }
         return -3;
     }
 
     if (req_result < 0) {
         if (out_error) *out_error = req_result;
-        sceSblUsReleaseBuffer(user_buf);
+        if (out_diag && out_diag_max > 0) {
+            snprintf(out_diag, out_diag_max,
+                     "f00d rr=0x%08X st=%u seq=%u",
+                     (unsigned int)req_result, (unsigned int)req_state, (unsigned int)seq);
+        }
         return req_result;
     }
 
@@ -245,7 +301,7 @@ int hw_crypto_decrypt_spkg(uint32_t pkg_type,
     memset(&get_args, 0, sizeof(get_args));
     get_args.size = sizeof(get_args);
     get_args.buffer = user_buf;
-    get_args.buffer_size = alloc_size;
+    get_args.buffer_size = (SceSize)alloc_size;
     (void)sceSblUsGetExtractSpackage(SCNT_SPACKAGE_REQUEST_EXTRACT, req_id, &get_args);
 
     const uint8_t *dec_ptr = (const uint8_t *)(get_args.buffer ? get_args.buffer : user_buf);
@@ -255,35 +311,82 @@ int hw_crypto_decrypt_spkg(uint32_t pkg_type,
     /*
      * F00D update_service_sm decrypts SPKG sections in-place inside the SCE\0 buffer.
      * Check whether the SCE\0 container header is still present at byte 0; if so,
-     * extract from header_length + sizeof(SpkgHeader) (0x480), bounded by data_length - 0x80.
+     * extract from header_length + 0x80, bounded by data_length - 0x80.
      */
     if (dec_ptr[0] == 'S' && dec_ptr[1] == 'C' && dec_ptr[2] == 'E' && dec_ptr[3] == 0x00) {
         uint64_t sce_hdr_len = read_le64(dec_ptr + 0x10);
         uint64_t sce_data_len = read_le64(dec_ptr + 0x18);
-        if (sce_hdr_len + 0x80U <= spkg_size) {
-            payload_offset = (size_t)(sce_hdr_len + 0x80U);
-            if (sce_data_len > 0x80U && payload_offset + (size_t)(sce_data_len - 0x80U) <= spkg_size) {
+        if (sce_hdr_len <= spkg_size && (spkg_size - (size_t)sce_hdr_len) >= 0x80U) {
+            payload_offset = (size_t)sce_hdr_len + 0x80U;
+            size_t avail = spkg_size - payload_offset;
+            if (sce_data_len > 0x80U && (sce_data_len - 0x80U) <= avail) {
                 payload_size = (size_t)(sce_data_len - 0x80U);
             } else {
-                payload_size = spkg_size - payload_offset;
+                payload_size = avail;
             }
         }
     }
 
-    if (payload_size > out_max) {
-        payload_size = out_max;
+    if (payload_size == 0) {
+        if (out_error) *out_error = -7;
+        if (out_diag && out_diag_max > 0) {
+            snprintf(out_diag, out_diag_max, "empty payload sz=0x%X", (unsigned int)spkg_size);
+        }
+        return -7;
     }
 
-    memcpy(out_buf, dec_ptr + payload_offset, payload_size);
-    if (out_written) {
-        *out_written = payload_size;
-    }
+    *out_payload = dec_ptr + payload_offset;
+    *out_payload_size = payload_size;
 
     s_stats.bytes_decrypted += (uint64_t)payload_size;
     s_stats.spkgs_processed++;
-
-    sceSblUsReleaseBuffer(user_buf);
     return 0;
+}
+
+void hw_crypto_release_buffer(void *user_buf) {
+    if (user_buf) {
+        sceSblUsReleaseBuffer(user_buf);
+    }
+}
+
+int hw_crypto_decrypt_spkg(uint32_t pkg_type,
+                           const uint8_t *spkg_data, size_t spkg_size,
+                           uint8_t *out_buf, size_t out_max,
+                           size_t *out_written, int *out_error) {
+    if (out_written) *out_written = 0;
+    if (out_error) *out_error = 0;
+
+    if (!spkg_data || spkg_size < 0x480U || !out_buf || out_max == 0) {
+        if (out_error) *out_error = -1;
+        return -1;
+    }
+
+    void *user_buf = NULL;
+    size_t alloc_size = 0;
+    int res = hw_crypto_alloc_buffer(spkg_size, &user_buf, &alloc_size, out_error, NULL, 0);
+    if (res < 0) {
+        return res;
+    }
+
+    memcpy(user_buf, spkg_data, spkg_size);
+    if (alloc_size > spkg_size) {
+        memset((uint8_t *)user_buf + spkg_size, 0, alloc_size - spkg_size);
+    }
+
+    const uint8_t *payload_ptr = NULL;
+    size_t payload_size = 0;
+    res = hw_crypto_decrypt_spkg_inplace(pkg_type, user_buf, alloc_size, spkg_size,
+                                         &payload_ptr, &payload_size, out_error, NULL, 0);
+    if (res == 0) {
+        size_t copy_len = (payload_size > out_max) ? out_max : payload_size;
+        memcpy(out_buf, payload_ptr, copy_len);
+        if (out_written) {
+            *out_written = copy_len;
+        }
+    }
+
+    hw_crypto_release_buffer(user_buf);
+    return res;
 }
 
 void hw_crypto_get_stats(HwCryptoStats *stats) {

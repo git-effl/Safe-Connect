@@ -385,7 +385,7 @@ int pup_extract_target_modules(const char *pup_path, const char *output_dir,
         }
         if (sce_hdr.magic != SCE_MAGIC_VALUE || sce_hdr.sce_type != 3U ||
             sce_hdr.header_length < 0x80U ||
-            sce_hdr.header_length + sizeof(PupSpkgHeader) > entries[i].file_length) {
+            sce_hdr.header_length > (entries[i].file_length - sizeof(PupSpkgHeader))) {
             continue;
         }
 
@@ -452,57 +452,66 @@ int pup_extract_target_modules(const char *pup_path, const char *output_dir,
         progress.progress_percent = ((double)k / (double)vs0_count) * 70.0;
         if (callback) callback(&progress, userdata);
 
-        uint8_t *spkg_buf = (uint8_t *)malloc(spkg_len);
-        uint8_t *dec_buf = (uint8_t *)malloc(spkg_len);
-        if (!spkg_buf || !dec_buf) {
-            free(spkg_buf);
-            free(dec_buf);
-            result = -5;
-            snprintf(progress.error_message, sizeof(progress.error_message), "Out of memory");
-            break;
-        }
-
-        if (read_exact(pup_fd, (SceOff)ent->file_offset, spkg_buf, spkg_len) < 0) {
-            free(spkg_buf);
-            free(dec_buf);
-            result = -6;
-            snprintf(progress.error_message, sizeof(progress.error_message), "Failed reading update chunk");
-            break;
-        }
-
-        size_t dec_written = 0;
+        void *hw_buf = NULL;
+        size_t hw_alloc_size = 0;
         int hw_err = 0;
-        int dec_res = hw_crypto_decrypt_spkg(HW_SPKG_TYPE_VS0,
-                                             spkg_buf, spkg_len,
-                                             dec_buf, spkg_len,
-                                             &dec_written, &hw_err);
-        free(spkg_buf);
+        char hw_diag[96] = "";
+        int alloc_res = hw_crypto_alloc_buffer(spkg_len, &hw_buf, &hw_alloc_size,
+                                               &hw_err, hw_diag, sizeof(hw_diag));
+        if (alloc_res < 0 || !hw_buf) {
+            result = (alloc_res < 0) ? alloc_res : -2;
+            snprintf(progress.error_message, sizeof(progress.error_message),
+                     "Hardware decrypt failed (%u/%u): %s",
+                     (unsigned int)(k + 1U), (unsigned int)vs0_count,
+                     hw_diag[0] ? hw_diag : "alloc failed");
+            break;
+        }
 
-        if (dec_res < 0 || dec_written == 0) {
-            free(dec_buf);
+        if (read_exact(pup_fd, (SceOff)ent->file_offset, hw_buf, spkg_len) < 0) {
+            hw_crypto_release_buffer(hw_buf);
+            result = -6;
+            snprintf(progress.error_message, sizeof(progress.error_message),
+                     "Failed reading update chunk (%u/%u)",
+                     (unsigned int)(k + 1U), (unsigned int)vs0_count);
+            break;
+        }
+        if (hw_alloc_size > spkg_len) {
+            memset((uint8_t *)hw_buf + spkg_len, 0, hw_alloc_size - spkg_len);
+        }
+
+        const uint8_t *dec_ptr = NULL;
+        size_t dec_written = 0;
+        int dec_res = hw_crypto_decrypt_spkg_inplace(HW_SPKG_TYPE_VS0,
+                                                     hw_buf, hw_alloc_size, spkg_len,
+                                                     &dec_ptr, &dec_written,
+                                                     &hw_err, hw_diag, sizeof(hw_diag));
+        if (dec_res < 0 || !dec_ptr || dec_written == 0) {
+            hw_crypto_release_buffer(hw_buf);
             result = (dec_res < 0) ? dec_res : -7;
             snprintf(progress.error_message, sizeof(progress.error_message),
-                     "Hardware decryption failed (0x%08X)", (unsigned int)(hw_err ? hw_err : result));
+                     "Hardware decrypt failed (%u/%u): %s",
+                     (unsigned int)(k + 1U), (unsigned int)vs0_count,
+                     hw_diag[0] ? hw_diag : "unknown");
             break;
         }
 
-        const uint8_t *write_ptr = dec_buf;
+        const uint8_t *write_ptr = dec_ptr;
         size_t write_len = dec_written;
         uint8_t *decomp_buf = NULL;
 
         if (spkg->final_size > spkg->decrypted_size &&
             spkg->final_size <= (32ULL * 1024ULL * 1024ULL) &&
-            dec_written >= 6U && dec_buf[0] == 0x78U) {
+            dec_written >= 6U && dec_ptr[0] == 0x78U) {
             size_t cap = (size_t)spkg->final_size;
             decomp_buf = (uint8_t *)malloc(cap);
             if (!decomp_buf) {
-                free(dec_buf);
+                hw_crypto_release_buffer(hw_buf);
                 result = -8;
                 snprintf(progress.error_message, sizeof(progress.error_message), "Out of memory");
                 break;
             }
             size_t inf_len = 0;
-            if (zlib_inflate_buffer(dec_buf, dec_written, decomp_buf, cap, &inf_len) == 0 && inf_len > 0) {
+            if (zlib_inflate_buffer(dec_ptr, dec_written, decomp_buf, cap, &inf_len) == 0 && inf_len > 0) {
                 write_ptr = decomp_buf;
                 write_len = inf_len;
             } else {
@@ -515,7 +524,7 @@ int pup_extract_target_modules(const char *pup_path, const char *output_dir,
 
         if (write_exact_at(img_fd, (SceOff)spkg->offset, write_ptr, write_len) < 0) {
             free(decomp_buf);
-            free(dec_buf);
+            hw_crypto_release_buffer(hw_buf);
             result = -9;
             snprintf(progress.error_message, sizeof(progress.error_message),
                      "Failed writing temporary vs0 image (disk full?)");
@@ -524,7 +533,7 @@ int pup_extract_target_modules(const char *pup_path, const char *output_dir,
 
         progress.bytes_processed += (uint64_t)write_len;
         free(decomp_buf);
-        free(dec_buf);
+        hw_crypto_release_buffer(hw_buf);
     }
 
     sceIoClose(img_fd);

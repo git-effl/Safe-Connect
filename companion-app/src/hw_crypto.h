@@ -29,6 +29,36 @@ typedef struct {
 int hw_crypto_init(void);
 
 /**
+ * @brief Allocates a 4 KiB-aligned SceSblSsUpdateMgr buffer directly so callers can
+ * read SPKGs straight from storage without extra heap copies.
+ *
+ * @param size           Raw SPKG byte size (rounded up to 4 KiB internally).
+ * @param out_buf        Receives the mapped user-space buffer pointer.
+ * @param out_alloc_size Optional; receives the aligned allocation size passed to SceSblSsUpdateMgr.
+ * @param out_error      Optional; receives the raw negative error code (or -2 if res >= 0 with NULL buffer).
+ * @param out_diag       Optional diagnostic string describing the exact failure stage and raw values.
+ * @param out_diag_max   Capacity of out_diag.
+ * @return 0 on success, < 0 on failure.
+ */
+int hw_crypto_alloc_buffer(size_t size, void **out_buf, size_t *out_alloc_size,
+                           int *out_error, char *out_diag, size_t out_diag_max);
+
+/**
+ * @brief Decrypts an SPKG already loaded inside a buffer from hw_crypto_alloc_buffer.
+ * The returned payload pointer references memory owned by user_buf and remains valid
+ * until hw_crypto_release_buffer(user_buf) is called.
+ */
+int hw_crypto_decrypt_spkg_inplace(uint32_t pkg_type,
+                                   void *user_buf, size_t alloc_size, size_t spkg_size,
+                                   const uint8_t **out_payload, size_t *out_payload_size,
+                                   int *out_error, char *out_diag, size_t out_diag_max);
+
+/**
+ * @brief Releases a buffer returned by hw_crypto_alloc_buffer.
+ */
+void hw_crypto_release_buffer(void *user_buf);
+
+/**
  * @brief Decrypts a complete SPKG chunk strictly in F00D hardware via SceSblSsUpdateMgr.
  *
  * @param pkg_type    SPKG type (e.g. HW_SPKG_TYPE_VS0 == 10).
