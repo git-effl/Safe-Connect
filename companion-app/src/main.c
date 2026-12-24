@@ -12,6 +12,10 @@
 #include "hw_crypto.h"
 #include "pup_extractor.h"
 
+/* Reserve 48 MiB for newlib (covers 32 MiB max inflate buffer + network) so
+ * SceSblUpdateMgr keeps maximum free RAM for hardware update buffers. */
+unsigned int _newlib_heap_size_user = 48U * 1024U * 1024U;
+
 typedef enum {
     INSTALLER_STATE_SELECT_PARTITION = 0,
     INSTALLER_STATE_DOWNLOADING,

@@ -8,7 +8,8 @@ OBJS     = src/main.o
 
 LIBS     = -ltaihenForKernel_stub \
            -lSceSysclibForDriver_stub \
-           -lSceThreadmgrForDriver_stub
+           -lSceThreadmgrForDriver_stub \
+           -lSceSysmemForDriver_stub
 
 PREFIX   = arm-vita-eabi
 CC       = $(PREFIX)-gcc

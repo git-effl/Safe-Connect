@@ -29,6 +29,7 @@ target_link_libraries(safeconnect_ushelper
     taihenForKernel_stub
     SceSysclibForDriver_stub
     SceThreadmgrForDriver_stub
+    SceSysmemForDriver_stub
 )
 vita_create_self(safeconnect_ushelper.skprx safeconnect_ushelper CONFIG ${CMAKE_SOURCE_DIR}/helper/exports.yml UNSAFE)
 

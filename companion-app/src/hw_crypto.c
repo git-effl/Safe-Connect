@@ -50,11 +50,33 @@ int sceSblUsReleaseBuffer(void *user_buffer);
 #define ALIGN_4K(x)             (((x) + 0xFFFU) & ~0xFFFU)
 #define ALIGN_1M(x)             (((x) + 0xFFFFFU) & ~0xFFFFFU)
 #define BUF_SENTINEL            ((void *)(uintptr_t)0xDEADBEEFU)
+#define SCNT_HELPER_DIAG_MAGIC  0x53434E54U
+
+typedef struct ScntHelperArgs {
+    SceUID pid;
+    uint32_t user_diag_addr;
+} ScntHelperArgs;
+
+typedef struct ScntHelperDiag {
+    uint32_t magic;
+    uint32_t hook_mask;
+    uint32_t ac_hits;
+    uint32_t mem_calls;
+    uint32_t last_tag;
+    int32_t  last_res;
+    uint32_t last_type;
+    uint32_t last_size;
+    uint32_t fail_tag;
+    int32_t  fail_res;
+    uint32_t fail_type;
+    uint32_t fail_size;
+} ScntHelperDiag;
 
 static bool s_initialized = false;
 static SceUID s_helper_modid = -1;
 static bool s_copied_tmp_helper = false;
 static HwCryptoStats s_stats;
+static ScntHelperDiag s_helper_diag;
 
 static int copy_app0_helper_to_tmp(const char *dst_path) {
     SceUID in_fd = sceIoOpen("app0:safeconnect_ushelper.skprx", SCE_O_RDONLY, 0);
@@ -110,6 +132,11 @@ int hw_crypto_init(void) {
         return (pid < 0) ? pid : -1;
     }
 
+    memset(&s_helper_diag, 0, sizeof(s_helper_diag));
+    ScntHelperArgs helper_args;
+    helper_args.pid = pid;
+    helper_args.user_diag_addr = (uint32_t)(uintptr_t)&s_helper_diag;
+
     const char *candidates[] = {
         "ux0:app/" TITLE_ID_STR "/safeconnect_ushelper.skprx",
         "uma0:app/" TITLE_ID_STR "/safeconnect_ushelper.skprx",
@@ -119,7 +146,7 @@ int hw_crypto_init(void) {
     int last_err = -1;
     for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
         if (file_exists(candidates[i])) {
-            SceUID mod = taiLoadStartKernelModule(candidates[i], sizeof(pid), &pid, 0);
+            SceUID mod = taiLoadStartKernelModule(candidates[i], sizeof(helper_args), &helper_args, 0);
             if (mod >= 0) {
                 s_helper_modid = mod;
                 break;
@@ -131,7 +158,7 @@ int hw_crypto_init(void) {
     if (s_helper_modid < 0) {
         if (copy_app0_helper_to_tmp(HELPER_TMP_COPY_PATH) >= 0) {
             s_copied_tmp_helper = true;
-            SceUID mod = taiLoadStartKernelModule(HELPER_TMP_COPY_PATH, sizeof(pid), &pid, 0);
+            SceUID mod = taiLoadStartKernelModule(HELPER_TMP_COPY_PATH, sizeof(helper_args), &helper_args, 0);
             if (mod >= 0) {
                 s_helper_modid = mod;
             } else {
@@ -247,12 +274,37 @@ int hw_crypto_alloc_buffer(size_t size, void **out_buf, size_t *out_alloc_size,
     int err = (first_res < 0) ? first_res : ((last_res < 0) ? last_res : -2);
     if (out_error) *out_error = err;
     if (out_diag && out_diag_max > 0) {
-        snprintf(out_diag, out_diag_max,
-                 "a=%X/%p w=%d sz=%X p=%X/%p(%d) u=%X/%X",
-                 (unsigned int)first_res, first_buf, first_wrote,
-                 (unsigned int)align_4k,
-                 (unsigned int)probe_res, probe_buf, probe_wrote,
-                 (unsigned int)um_res, (unsigned int)(unsigned char)mode);
+        if (s_helper_diag.magic == SCNT_HELPER_DIAG_MAGIC) {
+            char ev_kind = (s_helper_diag.fail_tag != 0U) ? 'f' : 'l';
+            uint32_t ev_tag = (s_helper_diag.fail_tag != 0U)
+                ? s_helper_diag.fail_tag : s_helper_diag.last_tag;
+            int32_t ev_res = (s_helper_diag.fail_tag != 0U)
+                ? s_helper_diag.fail_res : s_helper_diag.last_res;
+            uint32_t ev_type = (s_helper_diag.fail_tag != 0U)
+                ? s_helper_diag.fail_type : s_helper_diag.last_type;
+            uint32_t ev_size = (s_helper_diag.fail_tag != 0U)
+                ? s_helper_diag.fail_size : s_helper_diag.last_size;
+            char tag_ch = (ev_tag >= 32U && ev_tag <= 126U) ? (char)ev_tag : '-';
+            snprintf(out_diag, out_diag_max,
+                     "a=%X/%X(%d) p=%X/%X u=%X/%X hm=%X ac=%u m=%u %c=%c:%X/%X/%X",
+                     (unsigned int)first_res, (unsigned int)(uintptr_t)first_buf, first_wrote,
+                     (unsigned int)probe_res, (unsigned int)(uintptr_t)probe_buf,
+                     (unsigned int)um_res, (unsigned int)(unsigned char)mode,
+                     (unsigned int)s_helper_diag.hook_mask,
+                     (unsigned int)s_helper_diag.ac_hits,
+                     (unsigned int)s_helper_diag.mem_calls,
+                     ev_kind, tag_ch,
+                     (unsigned int)ev_res,
+                     (unsigned int)ev_type,
+                     (unsigned int)ev_size);
+        } else {
+            snprintf(out_diag, out_diag_max,
+                     "a=%X/%X w=%d sz=%X p=%X/%X(%d) u=%X/%X",
+                     (unsigned int)first_res, (unsigned int)(uintptr_t)first_buf, first_wrote,
+                     (unsigned int)align_4k,
+                     (unsigned int)probe_res, (unsigned int)(uintptr_t)probe_buf, probe_wrote,
+                     (unsigned int)um_res, (unsigned int)(unsigned char)mode);
+        }
     }
     return err;
 }
