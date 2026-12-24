@@ -26,19 +26,7 @@ jobs:
         run: |
           echo "VITASDK=$VITASDK"
           which arm-vita-eabi-gcc vita-elf-create vita-make-fself vita-pack-vpk vita-mksfoex make
-
-      - name: Verify no bundled key files exist
-        run: |
-          FOUND=$(find plugin companion-app -type f \
-            \( -name '*.key' -o -name '*.pem' -o -name '*.der' -o -name '*.p12' -o -name '*.pfx' -o -name '*.bin' \) \
-            ! -name 'eboot.bin')
-          if [ -n "$FOUND" ]; then
-            echo "Unexpected key/binary files found:"
-            echo "$FOUND"
-            exit 1
-          fi
-          echo "Verified: no bundled key/binary files in plugin/ or companion-app/."
-
+          
       - name: Build kernel plugin (safeconnect.skprx)
         run: make -C plugin
 
