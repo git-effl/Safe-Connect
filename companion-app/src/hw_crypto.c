@@ -41,12 +41,15 @@ int sceSblUsAllocateBuffer(SceSize size, void **user_buffer);
 int sceSblUsExtractSpackage(int package_type, const ScntSpackageArgs *args, int *request_id);
 int sceSblUsGetExtractSpackage(int request_type, int request_id, ScntSpackageArgs *args);
 int sceSblUsGetStatus(int request_type, int request_id, const ScntSpackageArgs *args);
+int sceSblUsGetUpdateMode(char *mode);
 int sceSblUsReleaseBuffer(void *user_buffer);
 
 #define TITLE_ID_STR            "SCNT00001"
 #define HELPER_TMP_COPY_PATH    "ux0:data/safeconnect_ushelper_tmp.skprx"
 #define SPKG_POLL_TIMEOUT_MS    90000U
 #define ALIGN_4K(x)             (((x) + 0xFFFU) & ~0xFFFU)
+#define ALIGN_1M(x)             (((x) + 0xFFFFFU) & ~0xFFFFFU)
+#define BUF_SENTINEL            ((void *)(uintptr_t)0xDEADBEEFU)
 
 static bool s_initialized = false;
 static SceUID s_helper_modid = -1;
@@ -190,23 +193,68 @@ int hw_crypto_alloc_buffer(size_t size, void **out_buf, size_t *out_alloc_size,
         }
     }
 
-    SceSize alloc_size = (SceSize)ALIGN_4K(size);
-    void *user_buf = NULL;
-    int res = sceSblUsAllocateBuffer(alloc_size, &user_buf);
-    if (res < 0 || !user_buf) {
-        int err = (res < 0) ? res : -2;
-        if (out_error) *out_error = err;
-        if (out_diag && out_diag_max > 0) {
-            snprintf(out_diag, out_diag_max,
-                     "alloc res=0x%08X buf=%p sz=0x%X",
-                     (unsigned int)res, user_buf, (unsigned int)alloc_size);
-        }
-        return err;
+    static void *s_alloc_out = NULL;
+    SceSize try_sizes[2];
+    int try_count = 0;
+
+    SceSize align_4k = (SceSize)ALIGN_4K(size);
+    SceSize align_1m = (SceSize)ALIGN_1M(size);
+    try_sizes[try_count++] = align_4k;
+    if (align_1m != align_4k && align_1m <= (64U * 1024U * 1024U)) {
+        try_sizes[try_count++] = align_1m;
     }
 
-    *out_buf = user_buf;
-    if (out_alloc_size) *out_alloc_size = (size_t)alloc_size;
-    return 0;
+    int first_res = 0;
+    void *first_buf = NULL;
+    int first_wrote = 0;
+    int last_res = 0;
+
+    for (int i = 0; i < try_count; i++) {
+        s_alloc_out = BUF_SENTINEL;
+        int res = sceSblUsAllocateBuffer(try_sizes[i], &s_alloc_out);
+        void *got = s_alloc_out;
+        int wrote = (got != BUF_SENTINEL) ? 1 : 0;
+        if (!wrote) {
+            got = NULL;
+        }
+
+        if (i == 0) {
+            first_res = res;
+            first_buf = got;
+            first_wrote = wrote;
+        }
+        last_res = res;
+
+        if (res >= 0 && got != NULL) {
+            *out_buf = got;
+            if (out_alloc_size) *out_alloc_size = (size_t)try_sizes[i];
+            return 0;
+        }
+    }
+
+    /* Diagnose why allocation returned NULL: test 4 KiB slot and update-mode ACL. */
+    s_alloc_out = BUF_SENTINEL;
+    int probe_res = sceSblUsAllocateBuffer(0x1000U, &s_alloc_out);
+    void *probe_buf = (s_alloc_out != BUF_SENTINEL) ? s_alloc_out : NULL;
+    int probe_wrote = (s_alloc_out != BUF_SENTINEL) ? 1 : 0;
+    if (probe_res >= 0 && probe_buf != NULL) {
+        sceSblUsReleaseBuffer(probe_buf);
+    }
+
+    char mode = 0;
+    int um_res = sceSblUsGetUpdateMode(&mode);
+
+    int err = (first_res < 0) ? first_res : ((last_res < 0) ? last_res : -2);
+    if (out_error) *out_error = err;
+    if (out_diag && out_diag_max > 0) {
+        snprintf(out_diag, out_diag_max,
+                 "a=%X/%p w=%d sz=%X p=%X/%p(%d) u=%X/%X",
+                 (unsigned int)first_res, first_buf, first_wrote,
+                 (unsigned int)align_4k,
+                 (unsigned int)probe_res, probe_buf, probe_wrote,
+                 (unsigned int)um_res, (unsigned int)(unsigned char)mode);
+    }
+    return err;
 }
 
 int hw_crypto_decrypt_spkg_inplace(uint32_t pkg_type,
