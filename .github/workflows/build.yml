@@ -1,0 +1,65 @@
+name: Build Safe-Connect (PS Vita)
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build plugin & companion app
+    runs-on: ubuntu-latest
+    container:
+      image: vitasdk/vitasdk:latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check VitaSDK toolchain
+        run: |
+          echo "VITASDK=$VITASDK"
+          which arm-vita-eabi-gcc vita-elf-create vita-make-fself vita-pack-vpk vita-mksfoex make
+
+      - name: Verify no bundled key files exist
+        run: |
+          FOUND=$(find plugin companion-app -type f \
+            \( -name '*.key' -o -name '*.pem' -o -name '*.der' -o -name '*.p12' -o -name '*.pfx' -o -name '*.bin' \) \
+            ! -name 'eboot.bin')
+          if [ -n "$FOUND" ]; then
+            echo "Unexpected key/binary files found:"
+            echo "$FOUND"
+            exit 1
+          fi
+          echo "Verified: no bundled key/binary files in plugin/ or companion-app/."
+
+      - name: Build kernel plugin (safeconnect.skprx)
+        run: make -C plugin
+
+      - name: Build companion app & helper (Safe-Connect-Companion.vpk)
+        run: make -C companion-app
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p dist
+          cp plugin/safeconnect.skprx dist/
+          cp companion-app/helper/safeconnect_ushelper.skprx dist/
+          cp companion-app/Safe-Connect-Companion.vpk dist/
+          ls -lh dist/
+          sha256sum dist/*
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Safe-Connect-PSVita
+          path: |
+            dist/safeconnect.skprx
+            dist/safeconnect_ushelper.skprx
+            dist/Safe-Connect-Companion.vpk
+          if-no-files-found: error
