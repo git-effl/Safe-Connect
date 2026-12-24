@@ -8,7 +8,7 @@
  *     (SceSblSsUpdateMgr + temporary scoped safeconnect_ushelper.skprx; zero software keys).
  *  4. Inflate if zlib-compressed and assemble <output_dir>/vs0.img at SpkgHeader.offset.
  *  5. Immediately unload temporary kernel helper, extract ONLY the 13 target files
- *     from vs0.img via fs_extractor, and delete temporary vs0.img and PSVUPDAT.PUP.
+ *     from vs0.img via fs_extractor, delete temporary vs0.img, and keep PSVUPDAT.PUP.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -570,8 +570,7 @@ int pup_extract_target_modules(const char *pup_path, const char *output_dir,
         return fs_res;
     }
 
-    /* Delete downloaded PUP only once all 13 files are verified extracted */
-    sceIoRemove(pup_path);
+    /* Keep the downloaded PSVUPDAT.PUP on disk after extraction completes. */
 
     progress.status = PUP_EXTRACT_COMPLETED;
     progress.progress_percent = 100.0;

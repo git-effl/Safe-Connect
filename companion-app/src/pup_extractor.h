@@ -93,7 +93,7 @@ typedef void (*PupExtractCallback)(const PupExtractProgress *progress, void *use
 /**
  * @brief Decrypts vs0 SPKG segments strictly in PS Vita hardware via SceSblSsUpdateMgr,
  * reassembles vs0.img, extracts ONLY the 13 target Safe-Connect files into output_dir,
- * and deletes temporary files (vs0.img and PSVUPDAT.PUP).
+ * and deletes temporary vs0.img while keeping PSVUPDAT.PUP.
  * ZERO software AES keys are used.
  */
 int pup_extract_target_modules(const char *pup_path, const char *output_dir,

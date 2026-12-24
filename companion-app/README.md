@@ -24,7 +24,7 @@ The companion installer selectively extracts ONLY the following 13 critical file
 | 12 | `vs0:sys/external/np_tus.suprx` | `np_tus.suprx` | PSN Title User Storage for Messages & games |
 | 13 | `vs0:data/external/webcore/ScePsp2Compat.suprx` | `ScePsp2Compat.suprx` | WebKit browser & in-app PSN web view layer |
 
-**ALL OTHER FILES from the update package are skipped.** Once extraction finishes, temporary `vs0.img` and the downloaded `PSVUPDAT.PUP` are immediately deleted to save storage space.
+**ALL OTHER FILES from the update package are skipped.** Once extraction finishes, temporary `vs0.img` is deleted while the downloaded `PSVUPDAT.PUP` is kept on disk.
 
 ---
 
