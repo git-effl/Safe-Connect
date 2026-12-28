@@ -10,6 +10,7 @@ LIBS     = -ltaihenForKernel_stub \
            -lSceSysclibForDriver_stub \
            -lSceThreadmgrForDriver_stub \
            -lSceSysmemForDriver_stub \
+           -lSceCpuForDriver_stub \
            -lSceSblSmCommForKernel_stub \
            -lSceSblACMgrForDriver_stub
 

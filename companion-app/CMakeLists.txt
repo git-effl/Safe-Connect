@@ -30,6 +30,7 @@ target_link_libraries(safeconnect_ushelper
     SceSysclibForDriver_stub
     SceThreadmgrForDriver_stub
     SceSysmemForDriver_stub
+    SceCpuForDriver_stub
     SceSblSmCommForKernel_stub
     SceSblACMgrForDriver_stub
 )
