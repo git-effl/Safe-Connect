@@ -13,24 +13,17 @@
 #define INTERNAL_SCNT_DIR "ur0:data/safeconnect"
 
 /*
- * The EXACT 13 target files allowed for redirection:
+ * The EXACT 6 target files allowed for redirection:
  *  1. vs0:sys/external/libssl.suprx
  *  2. vs0:sys/external/libhttp.suprx
  *  3. vs0:data/external/cert/CA_LIST.cer
  *  4. vs0:sys/external/np_auth.suprx
- *  5. vs0:sys/external/np_common.suprx
- *  6. vs0:sys/external/np_basic.suprx
- *  7. vs0:sys/external/np_commerce2.suprx
- *  8. vs0:sys/external/np_webapi.suprx
- *  9. vs0:sys/external/np_trophy.suprx
- * 10. vs0:sys/external/np_matching2.suprx
- * 11. vs0:sys/external/np_signaling.suprx
- * 12. vs0:sys/external/np_tus.suprx
- * 13. vs0:data/external/webcore/ScePsp2Compat.suprx
+ *  5. vs0:sys/external/np_commerce2.suprx
+ *  6. vs0:data/external/webcore/ScePsp2Compat.suprx
  * NO OTHER FILES SHALL BE REDIRECTED.
  */
 
-#define TARGET_FILE_COUNT 13
+#define TARGET_FILE_COUNT 6
 
 typedef struct {
     const char *orig_pattern_1; /* e.g. "vs0:sys/external/libssl.suprx" */
@@ -70,7 +63,7 @@ int redirect_init(void);
 void redirect_term(void);
 
 /**
- * @brief Checks if given path targets one of the EXACT 13 allowed files.
+ * @brief Checks if given path targets one of the EXACT 6 allowed files.
  * Thread-safe via kernel mutex and per-thread re-entrancy guard.
  * Checks uma0:data/safeconnect, then ux0:data/safeconnect, then ur0:data/safeconnect,
  * and falls back safely to vs0: if none hold the file.

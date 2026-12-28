@@ -58,79 +58,9 @@ static RedirectStatus s_status = {
             .redirect_count = 0
         },
         {
-            .orig_pattern_1 = "vs0:sys/external/np_common.suprx",
-            .orig_pattern_2 = "vs0:/sys/external/np_common.suprx",
-            .card_filename  = "np_common.suprx",
-            .uma0_available = false,
-            .ux0_available  = false,
-            .ur0_available  = false,
-            .available      = false,
-            .redirect_count = 0
-        },
-        {
-            .orig_pattern_1 = "vs0:sys/external/np_basic.suprx",
-            .orig_pattern_2 = "vs0:/sys/external/np_basic.suprx",
-            .card_filename  = "np_basic.suprx",
-            .uma0_available = false,
-            .ux0_available  = false,
-            .ur0_available  = false,
-            .available      = false,
-            .redirect_count = 0
-        },
-        {
             .orig_pattern_1 = "vs0:sys/external/np_commerce2.suprx",
             .orig_pattern_2 = "vs0:/sys/external/np_commerce2.suprx",
             .card_filename  = "np_commerce2.suprx",
-            .uma0_available = false,
-            .ux0_available  = false,
-            .ur0_available  = false,
-            .available      = false,
-            .redirect_count = 0
-        },
-        {
-            .orig_pattern_1 = "vs0:sys/external/np_webapi.suprx",
-            .orig_pattern_2 = "vs0:/sys/external/np_webapi.suprx",
-            .card_filename  = "np_webapi.suprx",
-            .uma0_available = false,
-            .ux0_available  = false,
-            .ur0_available  = false,
-            .available      = false,
-            .redirect_count = 0
-        },
-        {
-            .orig_pattern_1 = "vs0:sys/external/np_trophy.suprx",
-            .orig_pattern_2 = "vs0:/sys/external/np_trophy.suprx",
-            .card_filename  = "np_trophy.suprx",
-            .uma0_available = false,
-            .ux0_available  = false,
-            .ur0_available  = false,
-            .available      = false,
-            .redirect_count = 0
-        },
-        {
-            .orig_pattern_1 = "vs0:sys/external/np_matching2.suprx",
-            .orig_pattern_2 = "vs0:/sys/external/np_matching2.suprx",
-            .card_filename  = "np_matching2.suprx",
-            .uma0_available = false,
-            .ux0_available  = false,
-            .ur0_available  = false,
-            .available      = false,
-            .redirect_count = 0
-        },
-        {
-            .orig_pattern_1 = "vs0:sys/external/np_signaling.suprx",
-            .orig_pattern_2 = "vs0:/sys/external/np_signaling.suprx",
-            .card_filename  = "np_signaling.suprx",
-            .uma0_available = false,
-            .ux0_available  = false,
-            .ur0_available  = false,
-            .available      = false,
-            .redirect_count = 0
-        },
-        {
-            .orig_pattern_1 = "vs0:sys/external/np_tus.suprx",
-            .orig_pattern_2 = "vs0:/sys/external/np_tus.suprx",
-            .card_filename  = "np_tus.suprx",
             .uma0_available = false,
             .ux0_available  = false,
             .ur0_available  = false,
@@ -255,20 +185,13 @@ bool redirect_resolve_path(const char *orig_path, char *output_path, size_t max_
 
     /*
      * STRICT FILTER (lock-free fast path):
-     * Check ONLY against the 13 specified target files:
+     * Check ONLY against the 6 specified target files:
      *  1. vs0:sys/external/libssl.suprx
      *  2. vs0:sys/external/libhttp.suprx
      *  3. vs0:data/external/cert/CA_LIST.cer
      *  4. vs0:sys/external/np_auth.suprx
-     *  5. vs0:sys/external/np_common.suprx
-     *  6. vs0:sys/external/np_basic.suprx
-     *  7. vs0:sys/external/np_commerce2.suprx
-     *  8. vs0:sys/external/np_webapi.suprx
-     *  9. vs0:sys/external/np_trophy.suprx
-     * 10. vs0:sys/external/np_matching2.suprx
-     * 11. vs0:sys/external/np_signaling.suprx
-     * 12. vs0:sys/external/np_tus.suprx
-     * 13. vs0:data/external/webcore/ScePsp2Compat.suprx
+     *  5. vs0:sys/external/np_commerce2.suprx
+     *  6. vs0:data/external/webcore/ScePsp2Compat.suprx
      *
      * DO NOT REDIRECT ANY OTHER SYSTEM FILES.
      */

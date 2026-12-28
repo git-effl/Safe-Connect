@@ -1,6 +1,6 @@
 /*
  * Clean-room FAT16 / FAT32 / exFAT partition reader for decrypted PS Vita vs0.img.
- * Extracts strictly ONLY the 13 target Safe-Connect files directly from disk image without
+ * Extracts strictly ONLY the 6 target Safe-Connect files directly from disk image without
  * loading the entire 117 MB partition into RAM.
  *
  * Supports:
@@ -108,14 +108,7 @@ static const TargetSpec k_targets[FS_TARGET_FILE_COUNT] = {
     { { "sys", "external", "libhttp.suprx", NULL },               3, "libhttp.suprx" },
     { { "data", "external", "cert", "CA_LIST.cer" },              4, "CA_LIST.cer" },
     { { "sys", "external", "np_auth.suprx", NULL },               3, "np_auth.suprx" },
-    { { "sys", "external", "np_common.suprx", NULL },             3, "np_common.suprx" },
-    { { "sys", "external", "np_basic.suprx", NULL },              3, "np_basic.suprx" },
     { { "sys", "external", "np_commerce2.suprx", NULL },          3, "np_commerce2.suprx" },
-    { { "sys", "external", "np_webapi.suprx", NULL },             3, "np_webapi.suprx" },
-    { { "sys", "external", "np_trophy.suprx", NULL },             3, "np_trophy.suprx" },
-    { { "sys", "external", "np_matching2.suprx", NULL },          3, "np_matching2.suprx" },
-    { { "sys", "external", "np_signaling.suprx", NULL },          3, "np_signaling.suprx" },
-    { { "sys", "external", "np_tus.suprx", NULL },                3, "np_tus.suprx" },
     { { "data", "external", "webcore", "ScePsp2Compat.suprx" },   4, "ScePsp2Compat.suprx" }
 };
 

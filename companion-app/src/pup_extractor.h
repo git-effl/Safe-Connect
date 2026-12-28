@@ -10,7 +10,7 @@
 #define PUP_MAGIC_STRING "SCEUF"
 #define PUP_MAX_ENTRIES  128
 #define SCE_MAGIC_VALUE  0x00454353U /* "SCE\0" */
-#define TARGET_FILE_COUNT 13
+#define TARGET_FILE_COUNT 6
 
 /*
  * Exact 0x80-byte PS Vita PUP Header ("SCEUF\0\0\1") and 32-byte PupEntry table.
@@ -92,7 +92,7 @@ typedef void (*PupExtractCallback)(const PupExtractProgress *progress, void *use
 
 /**
  * @brief Decrypts vs0 SPKG segments strictly in PS Vita hardware via SceSblSsUpdateMgr,
- * reassembles vs0.img, extracts ONLY the 13 target Safe-Connect files into output_dir,
+ * reassembles vs0.img, extracts ONLY the 6 target Safe-Connect files into output_dir,
  * and deletes temporary vs0.img while keeping PSVUPDAT.PUP.
  * ZERO software AES keys are used.
  */
