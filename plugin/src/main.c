@@ -21,9 +21,12 @@
 #include "redirect.h"
 
 #define PLUGIN_NAME    "Safe-Connect Kernel Plugin"
-#define PLUGIN_VERSION "1.4.3"
+#define PLUGIN_VERSION "1.4.4"
 
-#define DIAG_LOG_PATH  "ur0:data/safeconnect.log"
+#define DIAG_DIR_UX0   "ux0:data"
+#define DIAG_LOG_UX0   "ux0:data/safeconnect.log"
+#define DIAG_DIR_UR0   "ur0:data"
+#define DIAG_LOG_UR0   "ur0:data/safeconnect.log"
 #define DIAG_RING_SIZE 16
 #define SCE_KERNEL_ERROR_EXCLUSIVE_LOAD  ((int)0x8002D009U)
 #define SCE_KERNEL_ERROR_ALREADY_STARTED ((int)0x8002D010U)
@@ -211,7 +214,18 @@ static int should_mark_failed(int res) {
             res != SCE_KERNEL_ERROR_ALREADY_STARTED);
 }
 
-static void diag_write_snapshot(void) {
+static int diag_write_file(const char *dir, const char *path, size_t len) {
+    (void)ksceIoMkdir(dir, 0777);
+    SceUID fd = ksceIoOpen(path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+    if (fd < 0) {
+        return 0;
+    }
+    SceSSize wr = ksceIoWrite(fd, s_diag_buf, (SceSize)len);
+    ksceIoClose(fd);
+    return (wr > 0) ? 1 : 0;
+}
+
+static int diag_write_snapshot(void) {
     redirect_get_status(&s_diag_status);
 
     size_t pos = 0;
@@ -239,7 +253,7 @@ static void diag_write_snapshot(void) {
         const RedirectItem *it = &s_diag_status.items[i];
         n = snprintf(
             s_diag_buf + pos, cap - pos,
-            "%d %-20s src=%c%c%c f=%d ok=%u fail=%u stk=%u last=0x%08X h=%s\n",
+            "%d %s src=%c%c%c f=%d ok=%u fail=%u stk=%u last=0x%08X h=%s\n",
             i,
             it->card_filename,
             it->uma0_available ? 'M' : '-',
@@ -282,41 +296,42 @@ static void diag_write_snapshot(void) {
         }
     }
 
-    SceUID fd = ksceIoOpen(DIAG_LOG_PATH, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
-    if (fd >= 0) {
-        ksceIoWrite(fd, s_diag_buf, (SceSize)pos);
-        ksceIoClose(fd);
+    int ux0_ok = diag_write_file(DIAG_DIR_UX0, DIAG_LOG_UX0, pos);
+    if (!ux0_ok) {
+        (void)diag_write_file(DIAG_DIR_UR0, DIAG_LOG_UR0, pos);
     }
+    return ux0_ok;
 }
 
 static int diag_writer_thread(SceSize args, void *argp) {
     (void)args;
     (void)argp;
 
-    /* Wait 3 seconds so ur0:/ux0:/uma0: finish mounting at boot */
+    /* Wait 3 seconds so ux0:/ur0:/uma0: finish mounting at boot */
     for (int i = 0; i < 6 && !__atomic_load_n(&s_diag_stop, __ATOMIC_ACQUIRE); i++) {
         ksceKernelDelayThread(500000U);
     }
 
     uint32_t written_seq = 0;
-    int wrote_initial = 0;
+    int wrote_ux0 = 0;
     int cooldown = 0;
 
     while (!__atomic_load_n(&s_diag_stop, __ATOMIC_ACQUIRE)) {
         uint32_t cur_seq = __atomic_load_n(&s_diag_seq, __ATOMIC_ACQUIRE);
-        if ((!wrote_initial) || (cur_seq != written_seq && cooldown <= 0)) {
-            diag_write_snapshot();
-            written_seq = cur_seq;
-            wrote_initial = 1;
-            cooldown = 4; /* ~2 seconds between writes */
+        if ((!wrote_ux0 || cur_seq != written_seq) && cooldown <= 0) {
+            if (diag_write_snapshot()) {
+                wrote_ux0 = 1;
+                written_seq = cur_seq;
+            }
+            cooldown = 4; /* ~2 seconds between writes/retries */
         } else if (cooldown > 0) {
             cooldown--;
         }
         ksceKernelDelayThread(500000U);
     }
 
-    if (written_seq != __atomic_load_n(&s_diag_seq, __ATOMIC_ACQUIRE)) {
-        diag_write_snapshot();
+    if (!wrote_ux0 || written_seq != __atomic_load_n(&s_diag_seq, __ATOMIC_ACQUIRE)) {
+        (void)diag_write_snapshot();
     }
     return 0;
 }
