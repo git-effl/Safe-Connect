@@ -221,7 +221,8 @@ void redirect_mark_failed(const char *orig_path) {
     if (s_mutex >= 0) {
         ksceKernelLockMutex(s_mutex, 1, NULL);
     }
-    s_status.items[matched_idx].failed = true;
+    /* Do NOT permanently set .failed = true on a single transient error;
+       just count the fallback so PlayStation Store can retry after boot settles. */
     s_status.fallback_count++;
     if (s_mutex >= 0) {
         ksceKernelUnlockMutex(s_mutex, 1);
@@ -263,6 +264,7 @@ bool redirect_resolve_path(const char *orig_path, char *output_path, size_t max_
     }
 
     /* If a previous redirected load failed (e.g. 0x800F0516 / C1-6703-6), use stock vs0: */
+    /*
     if (s_status.items[matched_idx].failed) {
         s_status.fallback_count++;
         if (s_mutex >= 0) {
@@ -270,7 +272,8 @@ bool redirect_resolve_path(const char *orig_path, char *output_path, size_t max_
         }
         return false;
     }
-
+    /*
+    
     /*
      * At *KERNEL boot time, uma0:/ux0: may not be mounted when module_start runs.
      * Lazily probe both partitions on demand if not yet ready.
