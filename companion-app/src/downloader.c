@@ -294,7 +294,7 @@ int downloader_fetch_pup(const char *url, const char *destination_path,
             progress.status = DOWNLOAD_STATUS_ERROR;
             progress.error_code = dns_res;
             snprintf(progress.error_message, sizeof(progress.error_message),
-                     "DNS lookup failed for %s (0x%08X)", host, (unsigned int)dns_res);
+                     "DNS lookup failed for %.80s (0x%08X)", host, (unsigned int)dns_res);
             goto fail;
         }
 
@@ -319,7 +319,7 @@ int downloader_fetch_pup(const char *url, const char *destination_path,
             progress.status = DOWNLOAD_STATUS_ERROR;
             progress.error_code = conn_res;
             snprintf(progress.error_message, sizeof(progress.error_message),
-                     "TCP connect failed to %s:%u (0x%08X)", host, (unsigned int)port, (unsigned int)conn_res);
+                     "TCP connect failed to %.72s:%u (0x%08X)", host, (unsigned int)port, (unsigned int)conn_res);
             goto fail;
         }
 

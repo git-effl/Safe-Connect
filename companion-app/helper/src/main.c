@@ -23,6 +23,7 @@
 #include <psp2kern/kernel/sm_comm.h>
 #include <psp2kern/kernel/sysroot.h>
 #include <psp2kern/kernel/acmgr.h>
+#include <taihen.h>
 
 #ifndef KERNEL_PID
 #define KERNEL_PID 0x10005
@@ -32,6 +33,9 @@
 #define SCE_SBL_SM_COMM_FID_SM_AUTH_SPKG 0x40002U
 #define SCE_SBL_ERROR_SL_EINVAL         0x800F0216U
 #define SCE_SBL_ERROR_SL_ESYSVER        0x800F0237U
+#define SCNT_MEDIA_TYPE_OS              2U
+#define NID_LIB_SYSROOT_FOR_KERNEL      0x3691DA45U
+#define NID_FUNC_SYSROOT_GET_SELF_AUTH  0x4F0A4066U
 
 #define SCNT_HELPER_IPC_MAGIC           0x53434E55U /* "SCNU" */
 #define SCNT_IPC_OP_IDLE                0U
@@ -155,15 +159,25 @@ static int ensure_update_sm_started(void) {
         return 0;
     }
 
-    SceSblSmCommContext130 ctx;
+    SceAuthInfo ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.self_type = 2; /* SM */
 
-    if (ksceSysrootGetSelfAuthInfo(KERNEL_PID, &ctx.spawner_self_auth_info) < 0) {
-        ctx.spawner_self_auth_info.program_authority_id = 0x2800000000000001ULL;
+    typedef int (*ScntSysrootGetSelfAuthFn)(SceUID pid, SceSelfAuthInfo *self_auth_info);
+    uintptr_t fn_addr = 0;
+    int got_auth = -1;
+    if (module_get_export_func(KERNEL_PID, "SceSysmem",
+                               NID_LIB_SYSROOT_FOR_KERNEL,
+                               NID_FUNC_SYSROOT_GET_SELF_AUTH,
+                               &fn_addr) >= 0 && fn_addr != 0U) {
+        ScntSysrootGetSelfAuthFn fn_get_self_auth = (ScntSysrootGetSelfAuthFn)fn_addr;
+        got_auth = fn_get_self_auth(KERNEL_PID, &ctx.request);
+    }
+    if (got_auth < 0) {
+        ctx.request.program_authority_id = 0x2800000000000001ULL;
     }
 
-    SceUInt32 media_type = SCE_SBL_ACMGR_MEDIA_TYPE_OS; /* 2 */
+    SceUInt32 media_type = SCNT_MEDIA_TYPE_OS; /* 2 */
     (void)ksceSblACMgrGetMediaType(UPDATE_SERVICE_SM_PATH, &media_type);
     ctx.media_type = media_type;
 
@@ -172,7 +186,7 @@ static int ensure_update_sm_started(void) {
         1,
         UPDATE_SERVICE_SM_PATH,
         0,
-        (SceAuthInfo *)&ctx,
+        &ctx,
         &sm_id
     );
     if (res < 0) {
