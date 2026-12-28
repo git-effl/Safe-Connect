@@ -173,6 +173,9 @@ int redirect_init(void) {
     if (s_mutex < 0) {
         s_mutex = ksceKernelCreateMutex("scnt_redir_mtx", 0, 0, NULL);
     }
+    for (int i = 0; i < TARGET_FILE_COUNT; i++) {
+        s_status.items[i].failed = false;
+    }
     redirect_refresh_storage();
     return 0;
 }
@@ -182,9 +185,40 @@ void redirect_term(void) {
         ksceKernelDeleteMutex(s_mutex);
         s_mutex = -1;
     }
+    for (int i = 0; i < TARGET_FILE_COUNT; i++) {
+        s_status.items[i].failed = false;
+    }
     s_probe_thid = -1;
     s_has_probed = false;
     s_last_probe_us = 0;
+}
+
+static int find_target_index(const char *orig_path) {
+    for (int i = 0; i < TARGET_FILE_COUNT; i++) {
+        if (strcmp(orig_path, s_status.items[i].orig_pattern_1) == 0 ||
+            strcmp(orig_path, s_status.items[i].orig_pattern_2) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+void redirect_mark_failed(const char *orig_path) {
+    if (!orig_path) {
+        return;
+    }
+    int matched_idx = find_target_index(orig_path);
+    if (matched_idx < 0) {
+        return;
+    }
+    if (s_mutex >= 0) {
+        ksceKernelLockMutex(s_mutex, 1, NULL);
+    }
+    s_status.items[matched_idx].failed = true;
+    s_status.fallback_count++;
+    if (s_mutex >= 0) {
+        ksceKernelUnlockMutex(s_mutex, 1);
+    }
 }
 
 bool redirect_resolve_path(const char *orig_path, char *output_path, size_t max_len) {
@@ -204,14 +238,7 @@ bool redirect_resolve_path(const char *orig_path, char *output_path, size_t max_
      *
      * DO NOT REDIRECT ANY OTHER SYSTEM FILES.
      */
-    int matched_idx = -1;
-    for (int i = 0; i < TARGET_FILE_COUNT; i++) {
-        if (strcmp(orig_path, s_status.items[i].orig_pattern_1) == 0 ||
-            strcmp(orig_path, s_status.items[i].orig_pattern_2) == 0) {
-            matched_idx = i;
-            break;
-        }
-    }
+    int matched_idx = find_target_index(orig_path);
 
     /* Any other path: strictly NOT redirected */
     if (matched_idx < 0) {
@@ -226,6 +253,15 @@ bool redirect_resolve_path(const char *orig_path, char *output_path, size_t max_
     bool redirected = false;
     if (s_mutex >= 0) {
         ksceKernelLockMutex(s_mutex, 1, NULL);
+    }
+
+    /* If a previous redirected load failed (e.g. 0x800F0516 / C1-6703-6), use stock vs0: */
+    if (s_status.items[matched_idx].failed) {
+        s_status.fallback_count++;
+        if (s_mutex >= 0) {
+            ksceKernelUnlockMutex(s_mutex, 1);
+        }
+        return false;
     }
 
     /*

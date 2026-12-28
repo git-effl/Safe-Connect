@@ -33,6 +33,7 @@ typedef struct {
     bool ux0_available;
     bool ur0_available;
     bool available;             /* true if present on uma0:, ux0:, OR ur0: */
+    bool failed;                /* true if redirected load failed; fall back to vs0: */
     uint32_t redirect_count;
 } RedirectItem;
 
@@ -66,9 +67,14 @@ void redirect_term(void);
  * @brief Checks if given path targets one of the EXACT 6 allowed files.
  * Thread-safe via kernel mutex and per-thread re-entrancy guard.
  * Checks uma0:data/safeconnect, then ux0:data/safeconnect, then ur0:data/safeconnect,
- * and falls back safely to vs0: if none hold the file.
+ * and falls back safely to vs0: if none hold the file or if redirected load failed.
  */
 bool redirect_resolve_path(const char *orig_path, char *output_path, size_t max_len);
+
+/**
+ * @brief Mark a matched target as failed for the current boot so future opens use stock vs0:.
+ */
+void redirect_mark_failed(const char *orig_path);
 
 /**
  * @brief Get live redirection status and statistics.

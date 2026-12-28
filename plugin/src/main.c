@@ -21,7 +21,7 @@
 #include "redirect.h"
 
 #define PLUGIN_NAME    "Safe-Connect Kernel Plugin"
-#define PLUGIN_VERSION "1.4.1"
+#define PLUGIN_VERSION "1.4.2"
 
 /* Verified VitaSDK kernel/user library & function NIDs (FW 3.60 / 3.63-3.74) */
 #define NID_LIB_MODULEMGR_DRIVER      0xD4A60A52
@@ -191,7 +191,11 @@ static SceUID ksceKernelLoadStartModuleForPid_patched(
                                       pid, redirected_path, args, argp, flags, option, status);
             slot_pop(s_active_io_thids, &s_active_io_count, thid);
             slot_pop(s_active_mod_thids, &s_active_mod_count, thid);
-            return res;
+            if (res >= 0) {
+                return res;
+            }
+            /* Redirected load failed (e.g. 0x800F0516 / C1-6703-6): fall back to stock vs0: */
+            redirect_mark_failed(path);
         }
     }
 
@@ -213,7 +217,10 @@ static SceUID ksceKernelLoadStartSharedModuleForPid_patched(
                                       pid, redirected_path, args, argp, flags, option, status);
             slot_pop(s_active_io_thids, &s_active_io_count, thid);
             slot_pop(s_active_mod_thids, &s_active_mod_count, thid);
-            return res;
+            if (res >= 0) {
+                return res;
+            }
+            redirect_mark_failed(path);
         }
     }
 
@@ -234,7 +241,10 @@ static SceUID ksceKernelLoadModuleForPid_patched(
                                       pid, redirected_path, flags, option);
             slot_pop(s_active_io_thids, &s_active_io_count, thid);
             slot_pop(s_active_mod_thids, &s_active_mod_count, thid);
-            return res;
+            if (res >= 0) {
+                return res;
+            }
+            redirect_mark_failed(path);
         }
     }
 
@@ -255,7 +265,10 @@ static SceUID _sceKernelLoadModule_patched(
         SceUID res = TAI_CONTINUE(SceUID, s_ref_user_load_mod, user_path, flags, option);
         slot_pop(s_active_io_thids, &s_active_io_count, thid);
         slot_pop(s_active_mod_thids, &s_active_mod_count, thid);
-        return res;
+        if (res >= 0) {
+            return res;
+        }
+        redirect_mark_failed(kpath);
     }
 
     return TAI_CONTINUE(SceUID, s_ref_user_load_mod, user_path, flags, option);
@@ -276,7 +289,10 @@ static SceUID _sceKernelLoadStartModule_patched(
                                   user_path, args, argp, pParam);
         slot_pop(s_active_io_thids, &s_active_io_count, thid);
         slot_pop(s_active_mod_thids, &s_active_mod_count, thid);
-        return res;
+        if (res >= 0) {
+            return res;
+        }
+        redirect_mark_failed(kpath);
     }
 
     return TAI_CONTINUE(SceUID, s_ref_user_load_start_mod, user_path, args, argp, pParam);
@@ -290,7 +306,9 @@ static SceUID ksceIoOpen_patched(const char *file, int flags, SceMode mode) {
             slot_push(s_active_io_thids, &s_active_io_count, thid);
             SceUID res = TAI_CONTINUE(SceUID, s_ref_io_open, redirected_file, flags, mode);
             slot_pop(s_active_io_thids, &s_active_io_count, thid);
-            return res;
+            if (res >= 0) {
+                return res;
+            }
         }
     }
 
@@ -305,7 +323,9 @@ static SceUID ksceIoOpenForPid_patched(SceUID pid, const char *file, int flags, 
             slot_push(s_active_io_thids, &s_active_io_count, thid);
             SceUID res = TAI_CONTINUE(SceUID, s_ref_io_open_for_pid, pid, redirected_file, flags, mode);
             slot_pop(s_active_io_thids, &s_active_io_count, thid);
-            return res;
+            if (res >= 0) {
+                return res;
+            }
         }
     }
 
@@ -320,7 +340,9 @@ static int ksceIoGetstat_patched(const char *file, SceIoStat *stat) {
             slot_push(s_active_io_thids, &s_active_io_count, thid);
             int res = TAI_CONTINUE(int, s_ref_io_getstat, redirected_file, stat);
             slot_pop(s_active_io_thids, &s_active_io_count, thid);
-            return res;
+            if (res >= 0) {
+                return res;
+            }
         }
     }
 
