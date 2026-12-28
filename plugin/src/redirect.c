@@ -10,8 +10,12 @@
 #include <psp2kern/kernel/sysclib.h>
 #include <psp2kern/io/stat.h>
 
+#define PROBE_COOLDOWN_US 2000000U
+
 static SceUID s_mutex = -1;
 static volatile SceUID s_probe_thid = -1;
+static bool s_has_probed = false;
+static SceUInt32 s_last_probe_us = 0;
 
 static RedirectStatus s_status = {
     .active_target = REDIRECT_TARGET_NONE,
@@ -145,6 +149,8 @@ static void refresh_storage_locked(void) {
         snprintf(s_status.base_dir, sizeof(s_status.base_dir), "%s", INTERNAL_SCNT_DIR);
     }
 
+    s_last_probe_us = ksceKernelGetSystemTimeLow();
+    s_has_probed = true;
     s_probe_thid = -1;
 }
 
@@ -177,6 +183,8 @@ void redirect_term(void) {
         s_mutex = -1;
     }
     s_probe_thid = -1;
+    s_has_probed = false;
+    s_last_probe_us = 0;
 }
 
 bool redirect_resolve_path(const char *orig_path, char *output_path, size_t max_len) {
@@ -225,7 +233,10 @@ bool redirect_resolve_path(const char *orig_path, char *output_path, size_t max_
      * Lazily probe both partitions on demand if not yet ready.
      */
     if (!s_status.items[matched_idx].available) {
-        refresh_storage_locked();
+        SceUInt32 now = ksceKernelGetSystemTimeLow();
+        if (!s_has_probed || (SceUInt32)(now - s_last_probe_us) >= PROBE_COOLDOWN_US) {
+            refresh_storage_locked();
+        }
     }
 
     /* Priority 1: uma0:data/safeconnect (SD2Vita / USB) */

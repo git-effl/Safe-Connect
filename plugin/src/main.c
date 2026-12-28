@@ -21,7 +21,7 @@
 #include "redirect.h"
 
 #define PLUGIN_NAME    "Safe-Connect Kernel Plugin"
-#define PLUGIN_VERSION "1.4.0"
+#define PLUGIN_VERSION "1.4.1"
 
 /* Verified VitaSDK kernel/user library & function NIDs (FW 3.60 / 3.63-3.74) */
 #define NID_LIB_MODULEMGR_DRIVER      0xD4A60A52
@@ -52,9 +52,10 @@
 
 #define ACTIVE_THREAD_SLOTS 16
 
-static SceUID s_slot_mutex = -1;
-static SceUID s_active_mod_thids[ACTIVE_THREAD_SLOTS];
-static SceUID s_active_io_thids[ACTIVE_THREAD_SLOTS];
+static volatile int s_active_mod_count = 0;
+static volatile int s_active_io_count = 0;
+static volatile SceUID s_active_mod_thids[ACTIVE_THREAD_SLOTS];
+static volatile SceUID s_active_io_thids[ACTIVE_THREAD_SLOTS];
 
 static SceUID s_hook_load_start_mod = -1;
 static SceUID s_hook_load_start_shared_mod = -1;
@@ -88,47 +89,40 @@ static tai_hook_ref_t s_ref_io_ac_ms_krn;
 static tai_hook_ref_t s_ref_io_ac_sys_drv;
 static tai_hook_ref_t s_ref_io_ac_sys_krn;
 
-static void slot_push(SceUID *slots, SceUID thid) {
+static void slot_push(volatile SceUID *slots, volatile int *count, SceUID thid) {
     if (thid <= 0) return;
-    if (s_slot_mutex >= 0) ksceKernelLockMutex(s_slot_mutex, 1, NULL);
     for (int i = 0; i < ACTIVE_THREAD_SLOTS; i++) {
-        if (slots[i] <= 0) {
-            slots[i] = thid;
-            break;
+        if (__sync_bool_compare_and_swap(&slots[i], -1, thid)) {
+            __sync_add_and_fetch(count, 1);
+            return;
         }
     }
-    if (s_slot_mutex >= 0) ksceKernelUnlockMutex(s_slot_mutex, 1);
 }
 
-static void slot_pop(SceUID *slots, SceUID thid) {
+static void slot_pop(volatile SceUID *slots, volatile int *count, SceUID thid) {
     if (thid <= 0) return;
-    if (s_slot_mutex >= 0) ksceKernelLockMutex(s_slot_mutex, 1, NULL);
     for (int i = 0; i < ACTIVE_THREAD_SLOTS; i++) {
-        if (slots[i] == thid) {
-            slots[i] = -1;
-            break;
+        if (__sync_bool_compare_and_swap(&slots[i], thid, -1)) {
+            __sync_sub_and_fetch(count, 1);
+            return;
         }
     }
-    if (s_slot_mutex >= 0) ksceKernelUnlockMutex(s_slot_mutex, 1);
 }
 
-static int slot_contains(const SceUID *slots, SceUID thid) {
-    if (thid <= 0) return 0;
-    int found = 0;
-    if (s_slot_mutex >= 0) ksceKernelLockMutex(s_slot_mutex, 1, NULL);
+static int slot_contains(const volatile SceUID *slots, volatile int *count, SceUID thid) {
+    if (thid <= 0 || __atomic_load_n(count, __ATOMIC_ACQUIRE) <= 0) return 0;
     for (int i = 0; i < ACTIVE_THREAD_SLOTS; i++) {
-        if (slots[i] == thid) {
-            found = 1;
-            break;
+        if (__atomic_load_n(&slots[i], __ATOMIC_ACQUIRE) == thid) {
+            return 1;
         }
     }
-    if (s_slot_mutex >= 0) ksceKernelUnlockMutex(s_slot_mutex, 1);
-    return found;
+    return 0;
 }
 
 static int ksceSblAuthMgrCompareSwVersion_patched(int version) {
     int res = TAI_CONTINUE(int, s_ref_cmp_sw_ver, version);
-    if (slot_contains(s_active_mod_thids, ksceKernelGetThreadId())) {
+    if (__atomic_load_n(&s_active_mod_count, __ATOMIC_ACQUIRE) > 0 &&
+        slot_contains(s_active_mod_thids, &s_active_mod_count, ksceKernelGetThreadId())) {
         return 0;
     }
     return res;
@@ -137,7 +131,8 @@ static int ksceSblAuthMgrCompareSwVersion_patched(int version) {
 #define DEFINE_IO_AC_HOOK(func_name, ref_name) \
     static int func_name(SceUID pid) { \
         int res = TAI_CONTINUE(int, ref_name, pid); \
-        if (slot_contains(s_active_io_thids, ksceKernelGetThreadId())) { \
+        if (__atomic_load_n(&s_active_io_count, __ATOMIC_ACQUIRE) > 0 && \
+            slot_contains(s_active_io_thids, &s_active_io_count, ksceKernelGetThreadId())) { \
             return 1; \
         } \
         return res; \
@@ -159,9 +154,11 @@ static int is_vs0_prefix(const char *path) {
 }
 
 static int is_user_ptr(const void *ptr) {
-    /* On PS Vita (TTBCR.N = 2), user space lives in 0x40000000-0xFFFFFFFF;
-     * rely on SceSysmem safe-copy helpers to validate exact TTBR1 mappings. */
-    return (ptr != NULL);
+    /* On PS Vita (TTBCR.N = 2), kernel space is 0x00000000-0x3FFFFFFF and
+     * user TTBR1 mappings reside at >= 0x40000000 (0x80000000-0xFFFFFFFF).
+     * Reject NULL and kernel addresses before calling user safe-copy helpers. */
+    uintptr_t addr = (uintptr_t)ptr;
+    return (addr >= 0x40000000U);
 }
 
 static int copy_user_path(char *dst, size_t dst_size, const char *user_src) {
@@ -188,12 +185,12 @@ static SceUID ksceKernelLoadStartModuleForPid_patched(
         char redirected_path[HOOK_PATH_BUF_LEN];
         if (redirect_resolve_path(path, redirected_path, sizeof(redirected_path))) {
             SceUID thid = ksceKernelGetThreadId();
-            slot_push(s_active_mod_thids, thid);
-            slot_push(s_active_io_thids, thid);
+            slot_push(s_active_mod_thids, &s_active_mod_count, thid);
+            slot_push(s_active_io_thids, &s_active_io_count, thid);
             SceUID res = TAI_CONTINUE(SceUID, s_ref_load_start_mod,
                                       pid, redirected_path, args, argp, flags, option, status);
-            slot_pop(s_active_io_thids, thid);
-            slot_pop(s_active_mod_thids, thid);
+            slot_pop(s_active_io_thids, &s_active_io_count, thid);
+            slot_pop(s_active_mod_thids, &s_active_mod_count, thid);
             return res;
         }
     }
@@ -210,12 +207,12 @@ static SceUID ksceKernelLoadStartSharedModuleForPid_patched(
         char redirected_path[HOOK_PATH_BUF_LEN];
         if (redirect_resolve_path(path, redirected_path, sizeof(redirected_path))) {
             SceUID thid = ksceKernelGetThreadId();
-            slot_push(s_active_mod_thids, thid);
-            slot_push(s_active_io_thids, thid);
+            slot_push(s_active_mod_thids, &s_active_mod_count, thid);
+            slot_push(s_active_io_thids, &s_active_io_count, thid);
             SceUID res = TAI_CONTINUE(SceUID, s_ref_load_start_shared_mod,
                                       pid, redirected_path, args, argp, flags, option, status);
-            slot_pop(s_active_io_thids, thid);
-            slot_pop(s_active_mod_thids, thid);
+            slot_pop(s_active_io_thids, &s_active_io_count, thid);
+            slot_pop(s_active_mod_thids, &s_active_mod_count, thid);
             return res;
         }
     }
@@ -231,12 +228,12 @@ static SceUID ksceKernelLoadModuleForPid_patched(
         char redirected_path[HOOK_PATH_BUF_LEN];
         if (redirect_resolve_path(path, redirected_path, sizeof(redirected_path))) {
             SceUID thid = ksceKernelGetThreadId();
-            slot_push(s_active_mod_thids, thid);
-            slot_push(s_active_io_thids, thid);
+            slot_push(s_active_mod_thids, &s_active_mod_count, thid);
+            slot_push(s_active_io_thids, &s_active_io_count, thid);
             SceUID res = TAI_CONTINUE(SceUID, s_ref_load_mod,
                                       pid, redirected_path, flags, option);
-            slot_pop(s_active_io_thids, thid);
-            slot_pop(s_active_mod_thids, thid);
+            slot_pop(s_active_io_thids, &s_active_io_count, thid);
+            slot_pop(s_active_mod_thids, &s_active_mod_count, thid);
             return res;
         }
     }
@@ -253,11 +250,11 @@ static SceUID _sceKernelLoadModule_patched(
     if (copy_user_path(kpath, sizeof(kpath), user_path) &&
         redirect_resolve_path(kpath, redirected_path, sizeof(redirected_path))) {
         SceUID thid = ksceKernelGetThreadId();
-        slot_push(s_active_mod_thids, thid);
-        slot_push(s_active_io_thids, thid);
+        slot_push(s_active_mod_thids, &s_active_mod_count, thid);
+        slot_push(s_active_io_thids, &s_active_io_count, thid);
         SceUID res = TAI_CONTINUE(SceUID, s_ref_user_load_mod, user_path, flags, option);
-        slot_pop(s_active_io_thids, thid);
-        slot_pop(s_active_mod_thids, thid);
+        slot_pop(s_active_io_thids, &s_active_io_count, thid);
+        slot_pop(s_active_mod_thids, &s_active_mod_count, thid);
         return res;
     }
 
@@ -273,12 +270,12 @@ static SceUID _sceKernelLoadStartModule_patched(
     if (copy_user_path(kpath, sizeof(kpath), user_path) &&
         redirect_resolve_path(kpath, redirected_path, sizeof(redirected_path))) {
         SceUID thid = ksceKernelGetThreadId();
-        slot_push(s_active_mod_thids, thid);
-        slot_push(s_active_io_thids, thid);
+        slot_push(s_active_mod_thids, &s_active_mod_count, thid);
+        slot_push(s_active_io_thids, &s_active_io_count, thid);
         SceUID res = TAI_CONTINUE(SceUID, s_ref_user_load_start_mod,
                                   user_path, args, argp, pParam);
-        slot_pop(s_active_io_thids, thid);
-        slot_pop(s_active_mod_thids, thid);
+        slot_pop(s_active_io_thids, &s_active_io_count, thid);
+        slot_pop(s_active_mod_thids, &s_active_mod_count, thid);
         return res;
     }
 
@@ -290,9 +287,9 @@ static SceUID ksceIoOpen_patched(const char *file, int flags, SceMode mode) {
         char redirected_file[HOOK_PATH_BUF_LEN];
         if (redirect_resolve_path(file, redirected_file, sizeof(redirected_file))) {
             SceUID thid = ksceKernelGetThreadId();
-            slot_push(s_active_io_thids, thid);
+            slot_push(s_active_io_thids, &s_active_io_count, thid);
             SceUID res = TAI_CONTINUE(SceUID, s_ref_io_open, redirected_file, flags, mode);
-            slot_pop(s_active_io_thids, thid);
+            slot_pop(s_active_io_thids, &s_active_io_count, thid);
             return res;
         }
     }
@@ -305,9 +302,9 @@ static SceUID ksceIoOpenForPid_patched(SceUID pid, const char *file, int flags, 
         char redirected_file[HOOK_PATH_BUF_LEN];
         if (redirect_resolve_path(file, redirected_file, sizeof(redirected_file))) {
             SceUID thid = ksceKernelGetThreadId();
-            slot_push(s_active_io_thids, thid);
+            slot_push(s_active_io_thids, &s_active_io_count, thid);
             SceUID res = TAI_CONTINUE(SceUID, s_ref_io_open_for_pid, pid, redirected_file, flags, mode);
-            slot_pop(s_active_io_thids, thid);
+            slot_pop(s_active_io_thids, &s_active_io_count, thid);
             return res;
         }
     }
@@ -320,9 +317,9 @@ static int ksceIoGetstat_patched(const char *file, SceIoStat *stat) {
         char redirected_file[HOOK_PATH_BUF_LEN];
         if (redirect_resolve_path(file, redirected_file, sizeof(redirected_file))) {
             SceUID thid = ksceKernelGetThreadId();
-            slot_push(s_active_io_thids, thid);
+            slot_push(s_active_io_thids, &s_active_io_count, thid);
             int res = TAI_CONTINUE(int, s_ref_io_getstat, redirected_file, stat);
-            slot_pop(s_active_io_thids, thid);
+            slot_pop(s_active_io_thids, &s_active_io_count, thid);
             return res;
         }
     }
@@ -343,7 +340,7 @@ static SceUID _sceIoOpen_patched(
             SceUID thid = ksceKernelGetThreadId();
             SceUID kfd = -1;
 
-            slot_push(s_active_io_thids, thid);
+            slot_push(s_active_io_thids, &s_active_io_count, thid);
             if (s_hook_io_open_for_pid >= 0) {
                 kfd = TAI_CONTINUE(SceUID, s_ref_io_open_for_pid,
                                    pid, redirected_file, flags, mode);
@@ -355,7 +352,7 @@ static SceUID _sceIoOpen_patched(
                     kfd = ksceIoOpen(redirected_file, flags, mode);
                 }
             }
-            slot_pop(s_active_io_thids, thid);
+            slot_pop(s_active_io_thids, &s_active_io_count, thid);
 
             if (kfd >= 0) {
                 SceUID ufd = ksceKernelCreateUserUid(pid, kfd);
@@ -382,11 +379,11 @@ static int _sceIoGetstat_patched(
             SceIoStat kstat;
             memset(&kstat, 0, sizeof(kstat));
             SceUID thid = ksceKernelGetThreadId();
-            slot_push(s_active_io_thids, thid);
+            slot_push(s_active_io_thids, &s_active_io_count, thid);
             int res = (s_hook_io_getstat >= 0)
                 ? TAI_CONTINUE(int, s_ref_io_getstat, redirected_file, &kstat)
                 : ksceIoGetstat(redirected_file, &kstat);
-            slot_pop(s_active_io_thids, thid);
+            slot_pop(s_active_io_thids, &s_active_io_count, thid);
             if (res >= 0) {
                 int cp = ksceKernelCopyToUser(user_stat, &kstat, sizeof(kstat));
                 return (cp < 0) ? cp : res;
@@ -403,11 +400,12 @@ int module_start(SceSize args, void *argp) {
     (void)args;
     (void)argp;
 
+    s_active_mod_count = 0;
+    s_active_io_count = 0;
     for (int i = 0; i < ACTIVE_THREAD_SLOTS; i++) {
         s_active_mod_thids[i] = -1;
         s_active_io_thids[i] = -1;
     }
-    s_slot_mutex = ksceKernelCreateMutex("scnt_slot_mtx", 0, 0, NULL);
 
     redirect_init();
 
@@ -563,10 +561,6 @@ int module_stop(SceSize args, void *argp) {
     if (s_hook_load_start_mod >= 0)  taiHookReleaseForKernel(s_hook_load_start_mod,  s_ref_load_start_mod);
 
     redirect_term();
-    if (s_slot_mutex >= 0) {
-        ksceKernelDeleteMutex(s_slot_mutex);
-        s_slot_mutex = -1;
-    }
 
     return SCE_KERNEL_STOP_SUCCESS;
 }
