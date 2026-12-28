@@ -31,6 +31,7 @@
 #define UPDATE_SERVICE_SM_PATH          "os0:sm/update_service_sm.self"
 #define SCE_SBL_SM_COMM_FID_SM_AUTH_SPKG 0x40002U
 #define SCE_SBL_ERROR_SL_EINVAL         0x800F0216U
+#define SCE_SBL_ERROR_SL_EDATA          0x800F0226U
 #define SCE_SBL_ERROR_SL_ESYSVER        0x800F0237U
 #define SCNT_MEDIA_TYPE_OS              2U
 #define NID_LIB_SYSROOT_FOR_KERNEL      0x3691DA45U
@@ -98,10 +99,12 @@ static void *s_user_ipc = NULL;
 static SceUID s_worker_thid = -1;
 static volatile int s_stop_requested = 0;
 static SceSblSmCommId s_sm_id = -1;
+static uint32_t s_auth_source = 0U;
 
-/* Keep 4 KiB command buffer & PA range array out of thread stack. */
+/* Keep 4 KiB command buffer & PA range arrays out of thread stack. */
 static ScntSmAuthSpkgCmd s_cmd;
 static SceKernelPARange s_pkg_ranges[SCNT_MAX_PA_RANGES];
+static SceKernelPARange s_trimmed_ranges[SCNT_MAX_PA_RANGES];
 static SceKernelPARange s_outer_ranges[SCNT_MAX_PA_RANGES];
 static ScntHelperIpc s_ipc;
 
@@ -219,9 +222,19 @@ static int ensure_update_sm_started(void) {
     if (fn_addr != 0U) {
         ScntSysrootGetSelfAuthFn fn_get_self_auth = (ScntSysrootGetSelfAuthFn)fn_addr;
         got_auth = fn_get_self_auth(KERNEL_PID, &ctx.request);
+        if (got_auth >= 0) {
+            s_auth_source = 1U;
+        } else {
+            got_auth = fn_get_self_auth(0, &ctx.request);
+            if (got_auth >= 0) {
+                s_auth_source = 2U;
+            }
+        }
     }
     if (got_auth < 0) {
+        s_auth_source = (fn_addr == 0U) ? 3U : 4U;
         ctx.request.program_authority_id = 0x2800000000000001ULL;
+        memset(ctx.request.capability, 0xFF, sizeof(ctx.request.capability));
     }
 
     SceUInt32 media_type = SCNT_MEDIA_TYPE_OS; /* 2 */
@@ -254,21 +267,51 @@ static void stop_update_sm(void) {
         (void)ksceSblSmCommStopSm(s_sm_id, &stop_pair);
         s_sm_id = -1;
     }
+    s_auth_source = 0U;
 }
 
+static uint32_t build_trimmed_ranges(const SceKernelPAVector *pkg_vec,
+                                     uint32_t exact_bytes,
+                                     SceKernelPARange *out_ranges) {
+    uint32_t remaining = exact_bytes;
+    uint32_t out_count = 0U;
+
+    for (uint32_t i = 0; i < pkg_vec->ret_count && remaining > 0U; i++) {
+        uint32_t chunk = (uint32_t)s_pkg_ranges[i].size;
+        if (chunk > remaining) {
+            chunk = remaining;
+        }
+        out_ranges[out_count].addr = s_pkg_ranges[i].addr;
+        out_ranges[out_count].size = (SceSize)chunk;
+        out_count++;
+        remaining -= chunk;
+    }
+    return out_count;
+}
+
+/*
+ * Command 0x40002 (sceSblUsSmAuthSpkg) in os0:sm/update_service_sm.self expects a
+ * 2-level PA vector:
+ *   0x00: uint64_t 0
+ *   0x08: uint64_t mode (1)
+ *   0x10: SceKernelPAVector outer_vec (points via entries[] at 0x38 to inner PA list)
+ *   0x24: SceKernelPAVector pkg_vec   (describes inner PA list pointing to SPKG buffer)
+ *   0x38: SceKernelPARange entries[0x1F1]
+ *
+ * Variants 1..7 probe canonical 2-level parameters before falling back to 1-level (v8).
+ */
 static int call_auth_spkg_variant(const SceKernelPAVector *pkg_vec,
+                                  uint32_t exact_spkg_size,
                                   uint32_t variant,
                                   SceUInt32 *out_f00d_resp) {
     memset(&s_cmd, 0, sizeof(s_cmd));
     s_cmd.unk0 = 0ULL;
-    s_cmd.mode = 1ULL;
+    s_cmd.mode = (variant == 7U) ? 0ULL : 1ULL;
 
-    if (variant == 1U || variant == 2U) {
+    if (variant == 8U) {
         s_cmd.outer_vec.size = (SceSize)sizeof(SceKernelPAVector);
         s_cmd.outer_vec.list_size = SCNT_MAX_PA_RANGES;
-        s_cmd.outer_vec.ret_length = (variant == 1U)
-            ? (uint32_t)(pkg_vec->ret_count * sizeof(SceKernelPARange))
-            : pkg_vec->ret_length;
+        s_cmd.outer_vec.ret_length = (uint32_t)(pkg_vec->ret_count * sizeof(SceKernelPARange));
         s_cmd.outer_vec.ret_count = pkg_vec->ret_count;
         s_cmd.outer_vec.ranges = NULL;
 
@@ -288,7 +331,22 @@ static int call_auth_spkg_variant(const SceKernelPAVector *pkg_vec,
         );
     }
 
-    /* Variant 3: 2-level PA vector with inner SceKernelPARange list in dedicated kernel page. */
+    int use_exact_pkg = (variant == 2U || variant == 4U);
+    int unclamped_outer = (variant == 3U || variant == 4U);
+
+    const SceKernelPARange *inner_src = s_pkg_ranges;
+    uint32_t inner_count = pkg_vec->ret_count;
+    uint32_t inner_data_len = pkg_vec->ret_length;
+
+    if (use_exact_pkg) {
+        inner_count = build_trimmed_ranges(pkg_vec, exact_spkg_size, s_trimmed_ranges);
+        if (inner_count == 0U) {
+            return -1;
+        }
+        inner_src = s_trimmed_ranges;
+        inner_data_len = exact_spkg_size;
+    }
+
     SceUID inner_uid = ksceKernelAllocMemBlock(
         "scnt_inner_pa",
         SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_ROOT_RW,
@@ -306,9 +364,9 @@ static int call_auth_spkg_variant(const SceKernelPAVector *pkg_vec,
         return (res < 0) ? res : -1;
     }
 
-    uint32_t inner_bytes = (uint32_t)(pkg_vec->ret_count * sizeof(SceKernelPARange));
+    uint32_t inner_bytes = (uint32_t)(inner_count * sizeof(SceKernelPARange));
     memset(inner_base, 0, 0x1000U);
-    memcpy(inner_base, s_pkg_ranges, inner_bytes);
+    memcpy(inner_base, inner_src, inner_bytes);
     ksceKernelDcacheCleanInvalidateRange(inner_base, 0x1000U);
 
     SceKernelVARange outer_va;
@@ -323,20 +381,35 @@ static int call_auth_spkg_variant(const SceKernelPAVector *pkg_vec,
 
     res = ksceKernelVARangeToPAVector(&outer_va, &outer_vec);
     if (res >= 0 && outer_vec.ret_count >= 1U && outer_vec.ret_count <= SCNT_MAX_PA_RANGES) {
-        /* Clamp outer range length to actual inner list byte size */
-        if (outer_vec.ret_count == 1U && s_outer_ranges[0].size > inner_bytes) {
-            s_outer_ranges[0].size = inner_bytes;
+        uint32_t outer_len = outer_vec.ret_length;
+        if (!unclamped_outer && outer_vec.ret_count == 1U && s_outer_ranges[0].size > inner_bytes) {
+            s_outer_ranges[0].size = (SceSize)inner_bytes;
+            outer_len = inner_bytes;
         }
+
+        uint32_t outer_list_size = SCNT_MAX_PA_RANGES;
+        uint32_t pkg_list_size = SCNT_MAX_PA_RANGES;
+        SceSize call_size = (SceSize)sizeof(s_cmd);
+
+        if (variant == 5U) {
+            outer_list_size = (outer_vec.ret_count <= 8U) ? 8U : outer_vec.ret_count;
+            pkg_list_size = (inner_count <= 8U) ? 8U : inner_count;
+        } else if (variant == 6U) {
+            outer_list_size = outer_vec.ret_count;
+            pkg_list_size = inner_count;
+            call_size = (SceSize)(0x38U + outer_vec.ret_count * sizeof(SceKernelPARange));
+        }
+
         s_cmd.outer_vec.size = (SceSize)sizeof(SceKernelPAVector);
-        s_cmd.outer_vec.list_size = SCNT_MAX_PA_RANGES;
-        s_cmd.outer_vec.ret_length = inner_bytes;
+        s_cmd.outer_vec.list_size = outer_list_size;
+        s_cmd.outer_vec.ret_length = outer_len;
         s_cmd.outer_vec.ret_count = outer_vec.ret_count;
         s_cmd.outer_vec.ranges = NULL;
 
         s_cmd.pkg_vec.size = (SceSize)sizeof(SceKernelPAVector);
-        s_cmd.pkg_vec.list_size = SCNT_MAX_PA_RANGES;
-        s_cmd.pkg_vec.ret_length = pkg_vec->ret_length;
-        s_cmd.pkg_vec.ret_count = pkg_vec->ret_count;
+        s_cmd.pkg_vec.list_size = pkg_list_size;
+        s_cmd.pkg_vec.ret_length = inner_data_len;
+        s_cmd.pkg_vec.ret_count = inner_count;
         s_cmd.pkg_vec.ranges = NULL;
 
         memcpy(s_cmd.entries, s_outer_ranges, (size_t)outer_vec.ret_count * sizeof(SceKernelPARange));
@@ -345,7 +418,7 @@ static int call_auth_spkg_variant(const SceKernelPAVector *pkg_vec,
             SCE_SBL_SM_COMM_FID_SM_AUTH_SPKG,
             out_f00d_resp,
             &s_cmd,
-            (SceSize)sizeof(s_cmd)
+            call_size
         );
     } else if (res >= 0) {
         res = -1;
@@ -362,6 +435,7 @@ static void handle_decrypt_request(const ScntHelperIpc *req) {
     s_ipc.pa_count = 0;
     s_ipc.mem_type_used = 0;
     s_ipc.variant_used = 0;
+    s_ipc.reserved = s_auth_source;
 
     if (req->user_buf_addr == 0U || req->spkg_size < 0x480U ||
         req->spkg_size > SCNT_MAX_SPKG_BYTES || req->alloc_size < req->spkg_size) {
@@ -371,6 +445,7 @@ static void handle_decrypt_request(const ScntHelperIpc *req) {
     }
 
     int sm_res = ensure_update_sm_started();
+    s_ipc.reserved = s_auth_source;
     if (sm_res < 0) {
         s_ipc.stage = SCNT_STAGE_START_SM;
         s_ipc.result = sm_res;
@@ -436,21 +511,20 @@ static void handle_decrypt_request(const ScntHelperIpc *req) {
         return;
     }
 
-    /* Flush ARM L1/L2 Dcache to DRAM before F00D processes kbuf via physical addresses. */
-    ksceKernelDcacheCleanInvalidateRange(kbuf, ksize);
-
     SceUInt32 f00d_resp = 0;
     int call_res = -1;
     uint32_t used_variant = 0;
 
-    for (uint32_t variant = 1U; variant <= 3U; variant++) {
+    for (uint32_t variant = 1U; variant <= 8U; variant++) {
+        /* Flush ARM L1/L2 Dcache to DRAM before F00D processes kbuf via physical addresses. */
+        ksceKernelDcacheCleanInvalidateRange(kbuf, ksize);
         used_variant = variant;
         f00d_resp = 0;
-        call_res = call_auth_spkg_variant(&pkg_vec, variant, &f00d_resp);
+        call_res = call_auth_spkg_variant(&pkg_vec, req->spkg_size, variant, &f00d_resp);
         if (call_res < 0) {
             break;
         }
-        if (f00d_resp != SCE_SBL_ERROR_SL_EINVAL) {
+        if (f00d_resp != SCE_SBL_ERROR_SL_EINVAL && f00d_resp != SCE_SBL_ERROR_SL_EDATA) {
             break;
         }
     }

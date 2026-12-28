@@ -357,13 +357,14 @@ int hw_crypto_decrypt_spkg_inplace(uint32_t pkg_type,
         if (out_error) *out_error = res;
         if (out_diag && out_diag_max > 0) {
             snprintf(out_diag, out_diag_max,
-                     "%s res=0x%08X f00d=0x%08X pa=%u mt=0x%X v=%u",
+                     "%s r=%08X f=%08X p=%u m=%X v=%u a=%u",
                      stage_name(s_ipc.stage),
                      (unsigned int)res,
                      (unsigned int)f00d_resp,
                      (unsigned int)s_ipc.pa_count,
                      (unsigned int)s_ipc.mem_type_used,
-                     (unsigned int)s_ipc.variant_used);
+                     (unsigned int)s_ipc.variant_used,
+                     (unsigned int)s_ipc.reserved);
         }
         return res;
     }
