@@ -148,21 +148,54 @@ DEFINE_IO_AC_HOOK(io_ac_ms_krn_patched, s_ref_io_ac_ms_krn)
 DEFINE_IO_AC_HOOK(io_ac_sys_drv_patched, s_ref_io_ac_sys_drv)
 DEFINE_IO_AC_HOOK(io_ac_sys_krn_patched, s_ref_io_ac_sys_krn)
 
+#define HOOK_PATH_BUF_LEN 64
+
+static int is_vs0_prefix(const char *path) {
+    return (path != NULL &&
+            path[0] == 'v' &&
+            path[1] == 's' &&
+            path[2] == '0' &&
+            path[3] == ':');
+}
+
+static int is_user_ptr(const void *ptr) {
+    /* On PS Vita (TTBCR.N = 2), user space lives in 0x40000000-0xFFFFFFFF;
+     * rely on SceSysmem safe-copy helpers to validate exact TTBR1 mappings. */
+    return (ptr != NULL);
+}
+
+static int copy_user_path(char *dst, size_t dst_size, const char *user_src) {
+    if (!dst || dst_size < 5U || !is_user_ptr(user_src)) {
+        return 0;
+    }
+    int copied = ksceKernelStrncpyFromUser(dst, user_src, (SceSize)dst_size);
+    if (copied < 4 || copied >= (int)dst_size) {
+        return 0;
+    }
+    dst[copied] = '\0';
+    return is_vs0_prefix(dst);
+}
+
+static int is_readonly_open(int flags) {
+    return ((flags & (SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC)) == 0);
+}
+
 static SceUID ksceKernelLoadStartModuleForPid_patched(
     SceUID pid, const char *path, SceSize args, void *argp,
     int flags, SceKernelLMOption *option, int *status
 ) {
-    char redirected_path[MAX_PATH_LEN];
-
-    if (path && redirect_resolve_path(path, redirected_path, sizeof(redirected_path))) {
-        SceUID thid = ksceKernelGetThreadId();
-        slot_push(s_active_mod_thids, thid);
-        slot_push(s_active_io_thids, thid);
-        SceUID res = TAI_CONTINUE(SceUID, s_ref_load_start_mod,
-                                  pid, redirected_path, args, argp, flags, option, status);
-        slot_pop(s_active_io_thids, thid);
-        slot_pop(s_active_mod_thids, thid);
-        return res;
+    if (is_vs0_prefix(path)) {
+        char redirected_path[HOOK_PATH_BUF_LEN];
+        if (redirect_resolve_path(path, redirected_path, sizeof(redirected_path))) {
+            SceUID thid = ksceKernelGetThreadId();
+            slot_push(s_active_mod_thids, thid);
+            slot_push(s_active_io_thids, thid);
+            SceUID res = TAI_CONTINUE(SceUID, s_ref_load_start_mod,
+                                      pid, redirected_path, args, argp, flags, option, status);
+            slot_pop(s_active_io_thids, thid);
+            slot_pop(s_active_mod_thids, thid);
+            return res;
+        }
     }
 
     return TAI_CONTINUE(SceUID, s_ref_load_start_mod,
@@ -173,17 +206,18 @@ static SceUID ksceKernelLoadStartSharedModuleForPid_patched(
     SceUID pid, const char *path, SceSize args, void *argp,
     int flags, SceKernelLMOption *option, int *status
 ) {
-    char redirected_path[MAX_PATH_LEN];
-
-    if (path && redirect_resolve_path(path, redirected_path, sizeof(redirected_path))) {
-        SceUID thid = ksceKernelGetThreadId();
-        slot_push(s_active_mod_thids, thid);
-        slot_push(s_active_io_thids, thid);
-        SceUID res = TAI_CONTINUE(SceUID, s_ref_load_start_shared_mod,
-                                  pid, redirected_path, args, argp, flags, option, status);
-        slot_pop(s_active_io_thids, thid);
-        slot_pop(s_active_mod_thids, thid);
-        return res;
+    if (is_vs0_prefix(path)) {
+        char redirected_path[HOOK_PATH_BUF_LEN];
+        if (redirect_resolve_path(path, redirected_path, sizeof(redirected_path))) {
+            SceUID thid = ksceKernelGetThreadId();
+            slot_push(s_active_mod_thids, thid);
+            slot_push(s_active_io_thids, thid);
+            SceUID res = TAI_CONTINUE(SceUID, s_ref_load_start_shared_mod,
+                                      pid, redirected_path, args, argp, flags, option, status);
+            slot_pop(s_active_io_thids, thid);
+            slot_pop(s_active_mod_thids, thid);
+            return res;
+        }
     }
 
     return TAI_CONTINUE(SceUID, s_ref_load_start_shared_mod,
@@ -193,17 +227,18 @@ static SceUID ksceKernelLoadStartSharedModuleForPid_patched(
 static SceUID ksceKernelLoadModuleForPid_patched(
     SceUID pid, const char *path, int flags, SceKernelLMOption *option
 ) {
-    char redirected_path[MAX_PATH_LEN];
-
-    if (path && redirect_resolve_path(path, redirected_path, sizeof(redirected_path))) {
-        SceUID thid = ksceKernelGetThreadId();
-        slot_push(s_active_mod_thids, thid);
-        slot_push(s_active_io_thids, thid);
-        SceUID res = TAI_CONTINUE(SceUID, s_ref_load_mod,
-                                  pid, redirected_path, flags, option);
-        slot_pop(s_active_io_thids, thid);
-        slot_pop(s_active_mod_thids, thid);
-        return res;
+    if (is_vs0_prefix(path)) {
+        char redirected_path[HOOK_PATH_BUF_LEN];
+        if (redirect_resolve_path(path, redirected_path, sizeof(redirected_path))) {
+            SceUID thid = ksceKernelGetThreadId();
+            slot_push(s_active_mod_thids, thid);
+            slot_push(s_active_io_thids, thid);
+            SceUID res = TAI_CONTINUE(SceUID, s_ref_load_mod,
+                                      pid, redirected_path, flags, option);
+            slot_pop(s_active_io_thids, thid);
+            slot_pop(s_active_mod_thids, thid);
+            return res;
+        }
     }
 
     return TAI_CONTINUE(SceUID, s_ref_load_mod, pid, path, flags, option);
@@ -212,87 +247,84 @@ static SceUID ksceKernelLoadModuleForPid_patched(
 static SceUID _sceKernelLoadModule_patched(
     const char *user_path, SceUInt32 flags, const void *option
 ) {
-    char kpath[MAX_PATH_LEN];
-    char redirected_path[MAX_PATH_LEN];
+    char kpath[HOOK_PATH_BUF_LEN];
+    char redirected_path[HOOK_PATH_BUF_LEN];
 
-    if (user_path != NULL) {
-        int copied = ksceKernelStrncpyFromUser(kpath, user_path, sizeof(kpath));
-        if (copied >= 0 && copied < (int)sizeof(kpath)) {
-            kpath[sizeof(kpath) - 1] = '\0';
-            if (redirect_resolve_path(kpath, redirected_path, sizeof(redirected_path))) {
-                SceUID thid = ksceKernelGetThreadId();
-                slot_push(s_active_mod_thids, thid);
-                slot_push(s_active_io_thids, thid);
-                SceUID res = TAI_CONTINUE(SceUID, s_ref_user_load_mod, user_path, flags, option);
-                slot_pop(s_active_io_thids, thid);
-                slot_pop(s_active_mod_thids, thid);
-                return res;
-            }
-        }
+    if (copy_user_path(kpath, sizeof(kpath), user_path) &&
+        redirect_resolve_path(kpath, redirected_path, sizeof(redirected_path))) {
+        SceUID thid = ksceKernelGetThreadId();
+        slot_push(s_active_mod_thids, thid);
+        slot_push(s_active_io_thids, thid);
+        SceUID res = TAI_CONTINUE(SceUID, s_ref_user_load_mod, user_path, flags, option);
+        slot_pop(s_active_io_thids, thid);
+        slot_pop(s_active_mod_thids, thid);
+        return res;
     }
 
     return TAI_CONTINUE(SceUID, s_ref_user_load_mod, user_path, flags, option);
 }
 
 static SceUID _sceKernelLoadStartModule_patched(
-    const char *user_path, SceSize args, const void *argp, SceUInt32 flags
+    const char *user_path, SceSize args, const void *argp, const void *pParam
 ) {
-    char kpath[MAX_PATH_LEN];
-    char redirected_path[MAX_PATH_LEN];
+    char kpath[HOOK_PATH_BUF_LEN];
+    char redirected_path[HOOK_PATH_BUF_LEN];
 
-    if (user_path != NULL) {
-        int copied = ksceKernelStrncpyFromUser(kpath, user_path, sizeof(kpath));
-        if (copied >= 0 && copied < (int)sizeof(kpath)) {
-            kpath[sizeof(kpath) - 1] = '\0';
-            if (redirect_resolve_path(kpath, redirected_path, sizeof(redirected_path))) {
-                SceUID thid = ksceKernelGetThreadId();
-                slot_push(s_active_mod_thids, thid);
-                slot_push(s_active_io_thids, thid);
-                SceUID res = TAI_CONTINUE(SceUID, s_ref_user_load_start_mod,
-                                          user_path, args, argp, flags);
-                slot_pop(s_active_io_thids, thid);
-                slot_pop(s_active_mod_thids, thid);
-                return res;
-            }
-        }
+    if (copy_user_path(kpath, sizeof(kpath), user_path) &&
+        redirect_resolve_path(kpath, redirected_path, sizeof(redirected_path))) {
+        SceUID thid = ksceKernelGetThreadId();
+        slot_push(s_active_mod_thids, thid);
+        slot_push(s_active_io_thids, thid);
+        SceUID res = TAI_CONTINUE(SceUID, s_ref_user_load_start_mod,
+                                  user_path, args, argp, pParam);
+        slot_pop(s_active_io_thids, thid);
+        slot_pop(s_active_mod_thids, thid);
+        return res;
     }
 
-    return TAI_CONTINUE(SceUID, s_ref_user_load_start_mod, user_path, args, argp, flags);
+    return TAI_CONTINUE(SceUID, s_ref_user_load_start_mod, user_path, args, argp, pParam);
 }
 
 static SceUID ksceIoOpen_patched(const char *file, int flags, SceMode mode) {
-    char redirected_file[MAX_PATH_LEN];
-
-    if (file && redirect_resolve_path(file, redirected_file, sizeof(redirected_file))) {
-        SceUID thid = ksceKernelGetThreadId();
-        slot_push(s_active_io_thids, thid);
-        SceUID res = TAI_CONTINUE(SceUID, s_ref_io_open, redirected_file, flags, mode);
-        slot_pop(s_active_io_thids, thid);
-        return res;
+    if (is_readonly_open(flags) && is_vs0_prefix(file)) {
+        char redirected_file[HOOK_PATH_BUF_LEN];
+        if (redirect_resolve_path(file, redirected_file, sizeof(redirected_file))) {
+            SceUID thid = ksceKernelGetThreadId();
+            slot_push(s_active_io_thids, thid);
+            SceUID res = TAI_CONTINUE(SceUID, s_ref_io_open, redirected_file, flags, mode);
+            slot_pop(s_active_io_thids, thid);
+            return res;
+        }
     }
 
     return TAI_CONTINUE(SceUID, s_ref_io_open, file, flags, mode);
 }
 
 static SceUID ksceIoOpenForPid_patched(SceUID pid, const char *file, int flags, SceMode mode) {
-    char redirected_file[MAX_PATH_LEN];
-
-    if (file && redirect_resolve_path(file, redirected_file, sizeof(redirected_file))) {
-        SceUID thid = ksceKernelGetThreadId();
-        slot_push(s_active_io_thids, thid);
-        SceUID res = TAI_CONTINUE(SceUID, s_ref_io_open_for_pid, pid, redirected_file, flags, mode);
-        slot_pop(s_active_io_thids, thid);
-        return res;
+    if (is_readonly_open(flags) && is_vs0_prefix(file)) {
+        char redirected_file[HOOK_PATH_BUF_LEN];
+        if (redirect_resolve_path(file, redirected_file, sizeof(redirected_file))) {
+            SceUID thid = ksceKernelGetThreadId();
+            slot_push(s_active_io_thids, thid);
+            SceUID res = TAI_CONTINUE(SceUID, s_ref_io_open_for_pid, pid, redirected_file, flags, mode);
+            slot_pop(s_active_io_thids, thid);
+            return res;
+        }
     }
 
     return TAI_CONTINUE(SceUID, s_ref_io_open_for_pid, pid, file, flags, mode);
 }
 
 static int ksceIoGetstat_patched(const char *file, SceIoStat *stat) {
-    char redirected_file[MAX_PATH_LEN];
-
-    if (file && redirect_resolve_path(file, redirected_file, sizeof(redirected_file))) {
-        return TAI_CONTINUE(int, s_ref_io_getstat, redirected_file, stat);
+    if (is_vs0_prefix(file)) {
+        char redirected_file[HOOK_PATH_BUF_LEN];
+        if (redirect_resolve_path(file, redirected_file, sizeof(redirected_file))) {
+            SceUID thid = ksceKernelGetThreadId();
+            slot_push(s_active_io_thids, thid);
+            int res = TAI_CONTINUE(int, s_ref_io_getstat, redirected_file, stat);
+            slot_pop(s_active_io_thids, thid);
+            return res;
+        }
     }
 
     return TAI_CONTINUE(int, s_ref_io_getstat, file, stat);
@@ -301,33 +333,36 @@ static int ksceIoGetstat_patched(const char *file, SceIoStat *stat) {
 static SceUID _sceIoOpen_patched(
     const char *user_file, int flags, SceMode mode, const void *opt
 ) {
-    char kfile[MAX_PATH_LEN];
-    char redirected_file[MAX_PATH_LEN];
+    if (is_readonly_open(flags)) {
+        char kfile[HOOK_PATH_BUF_LEN];
+        char redirected_file[HOOK_PATH_BUF_LEN];
 
-    if (user_file != NULL) {
-        int copied = ksceKernelStrncpyFromUser(kfile, user_file, sizeof(kfile));
-        if (copied >= 0 && copied < (int)sizeof(kfile)) {
-            kfile[sizeof(kfile) - 1] = '\0';
-            if (redirect_resolve_path(kfile, redirected_file, sizeof(redirected_file))) {
-                SceUID pid = ksceKernelGetProcessId();
-                if (s_hook_io_open_for_pid >= 0) {
-                    SceUID thid = ksceKernelGetThreadId();
-                    slot_push(s_active_io_thids, thid);
-                    SceUID fd = TAI_CONTINUE(SceUID, s_ref_io_open_for_pid,
-                                             pid, redirected_file, flags, mode);
-                    slot_pop(s_active_io_thids, thid);
-                    if (fd >= 0) {
-                        return fd;
-                    }
+        if (copy_user_path(kfile, sizeof(kfile), user_file) &&
+            redirect_resolve_path(kfile, redirected_file, sizeof(redirected_file))) {
+            SceUID pid = ksceKernelGetProcessId();
+            SceUID thid = ksceKernelGetThreadId();
+            SceUID kfd = -1;
+
+            slot_push(s_active_io_thids, thid);
+            if (s_hook_io_open_for_pid >= 0) {
+                kfd = TAI_CONTINUE(SceUID, s_ref_io_open_for_pid,
+                                   pid, redirected_file, flags, mode);
+            }
+            if (kfd < 0) {
+                if (s_hook_io_open >= 0) {
+                    kfd = TAI_CONTINUE(SceUID, s_ref_io_open, redirected_file, flags, mode);
+                } else {
+                    kfd = ksceIoOpen(redirected_file, flags, mode);
                 }
-                SceUID kfd = ksceIoOpen(redirected_file, flags, mode);
-                if (kfd >= 0) {
-                    SceUID ufd = ksceKernelCreateUserUid(pid, kfd);
-                    if (ufd >= 0) {
-                        return ufd;
-                    }
-                    ksceIoClose(kfd);
+            }
+            slot_pop(s_active_io_thids, thid);
+
+            if (kfd >= 0) {
+                SceUID ufd = ksceKernelCreateUserUid(pid, kfd);
+                if (ufd >= 0) {
+                    return ufd;
                 }
+                ksceIoClose(kfd);
             }
         }
     }
@@ -338,21 +373,23 @@ static SceUID _sceIoOpen_patched(
 static int _sceIoGetstat_patched(
     const char *user_file, SceIoStat *user_stat, const void *opt
 ) {
-    char kfile[MAX_PATH_LEN];
-    char redirected_file[MAX_PATH_LEN];
+    if (is_user_ptr(user_stat)) {
+        char kfile[HOOK_PATH_BUF_LEN];
+        char redirected_file[HOOK_PATH_BUF_LEN];
 
-    if (user_file != NULL && user_stat != NULL) {
-        int copied = ksceKernelStrncpyFromUser(kfile, user_file, sizeof(kfile));
-        if (copied >= 0 && copied < (int)sizeof(kfile)) {
-            kfile[sizeof(kfile) - 1] = '\0';
-            if (redirect_resolve_path(kfile, redirected_file, sizeof(redirected_file))) {
-                SceIoStat kstat;
-                memset(&kstat, 0, sizeof(kstat));
-                int res = ksceIoGetstat(redirected_file, &kstat);
-                if (res >= 0) {
-                    int cp = ksceKernelCopyToUser(user_stat, &kstat, sizeof(kstat));
-                    return (cp < 0) ? cp : res;
-                }
+        if (copy_user_path(kfile, sizeof(kfile), user_file) &&
+            redirect_resolve_path(kfile, redirected_file, sizeof(redirected_file))) {
+            SceIoStat kstat;
+            memset(&kstat, 0, sizeof(kstat));
+            SceUID thid = ksceKernelGetThreadId();
+            slot_push(s_active_io_thids, thid);
+            int res = (s_hook_io_getstat >= 0)
+                ? TAI_CONTINUE(int, s_ref_io_getstat, redirected_file, &kstat)
+                : ksceIoGetstat(redirected_file, &kstat);
+            slot_pop(s_active_io_thids, thid);
+            if (res >= 0) {
+                int cp = ksceKernelCopyToUser(user_stat, &kstat, sizeof(kstat));
+                return (cp < 0) ? cp : res;
             }
         }
     }
@@ -432,7 +469,7 @@ int module_start(SceSize args, void *argp) {
         _sceKernelLoadStartModule_patched
     );
 
-    /* Optional sw-version check hook scoped exclusively to our 12 redirected modules */
+    /* Optional sw-version check hook scoped exclusively to our 6 redirected files */
     s_hook_cmp_sw_ver = taiHookFunctionImportForKernel(
         KERNEL_PID,
         &s_ref_cmp_sw_ver,

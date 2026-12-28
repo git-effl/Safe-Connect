@@ -82,15 +82,17 @@ static RedirectStatus s_status = {
     .fallback_count = 0
 };
 
+static char s_probe_path[MAX_PATH_LEN];
+static SceIoStat s_probe_stat;
+
 static bool file_exists_kernel(const char *path) {
     if (!path || path[0] == '\0') {
         return false;
     }
 
-    SceIoStat stat;
-    memset(&stat, 0, sizeof(stat));
-    int res = ksceIoGetstat(path, &stat);
-    return (res >= 0 && stat.st_size > 0);
+    memset(&s_probe_stat, 0, sizeof(s_probe_stat));
+    int res = ksceIoGetstat(path, &s_probe_stat);
+    return (res >= 0 && s_probe_stat.st_size > 0);
 }
 
 static void refresh_storage_locked(void) {
@@ -106,17 +108,16 @@ static void refresh_storage_locked(void) {
     int uma0_count = 0;
     int ux0_count = 0;
     int ur0_count = 0;
-    char test_path[MAX_PATH_LEN];
 
     for (int i = 0; i < TARGET_FILE_COUNT; i++) {
-        snprintf(test_path, sizeof(test_path), "%s/%s", SD2VITA_SCNT_DIR, s_status.items[i].card_filename);
-        bool on_uma0 = file_exists_kernel(test_path);
+        snprintf(s_probe_path, sizeof(s_probe_path), "%s/%s", SD2VITA_SCNT_DIR, s_status.items[i].card_filename);
+        bool on_uma0 = file_exists_kernel(s_probe_path);
 
-        snprintf(test_path, sizeof(test_path), "%s/%s", MEMCARD_SCNT_DIR, s_status.items[i].card_filename);
-        bool on_ux0 = file_exists_kernel(test_path);
+        snprintf(s_probe_path, sizeof(s_probe_path), "%s/%s", MEMCARD_SCNT_DIR, s_status.items[i].card_filename);
+        bool on_ux0 = file_exists_kernel(s_probe_path);
 
-        snprintf(test_path, sizeof(test_path), "%s/%s", INTERNAL_SCNT_DIR, s_status.items[i].card_filename);
-        bool on_ur0 = file_exists_kernel(test_path);
+        snprintf(s_probe_path, sizeof(s_probe_path), "%s/%s", INTERNAL_SCNT_DIR, s_status.items[i].card_filename);
+        bool on_ur0 = file_exists_kernel(s_probe_path);
 
         s_status.items[i].uma0_available = on_uma0;
         s_status.items[i].ux0_available  = on_ux0;
