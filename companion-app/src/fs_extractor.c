@@ -107,7 +107,7 @@ static const TargetSpec k_targets[FS_TARGET_FILE_COUNT] = {
     { { "sys", "external", "libssl.suprx", NULL },                3, "libssl.suprx" },
     { { "sys", "external", "libhttp.suprx", NULL },               3, "libhttp.suprx" },
     { { "data", "external", "cert", "CA_LIST.cer" },              4, "CA_LIST.cer" },
-    { { "sys", "external", "np_auth.suprx", NULL },               3, "np_auth.suprx" },
+    { { "sys", "external", "np_manager.suprx", NULL },            3, "np_manager.suprx" },
     { { "sys", "external", "np_commerce2.suprx", NULL },          3, "np_commerce2.suprx" },
     { { "data", "external", "webcore", "ScePsp2Compat.suprx" },   4, "ScePsp2Compat.suprx" }
 };

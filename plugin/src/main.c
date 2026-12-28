@@ -4,7 +4,7 @@
  *   1. vs0:sys/external/libssl.suprx
  *   2. vs0:sys/external/libhttp.suprx
  *   3. vs0:data/external/cert/CA_LIST.cer
- *   4. vs0:sys/external/np_auth.suprx
+ *   4. vs0:sys/external/np_manager.suprx
  *   5. vs0:sys/external/np_commerce2.suprx
  *   6. vs0:data/external/webcore/ScePsp2Compat.suprx
  *

@@ -48,9 +48,9 @@ static RedirectStatus s_status = {
             .redirect_count = 0
         },
         {
-            .orig_pattern_1 = "vs0:sys/external/np_auth.suprx",
-            .orig_pattern_2 = "vs0:/sys/external/np_auth.suprx",
-            .card_filename  = "np_auth.suprx",
+            .orig_pattern_1 = "vs0:sys/external/np_manager.suprx",
+            .orig_pattern_2 = "vs0:/sys/external/np_manager.suprx",
+            .card_filename  = "np_manager.suprx",
             .uma0_available = false,
             .ux0_available  = false,
             .ur0_available  = false,
@@ -189,7 +189,7 @@ bool redirect_resolve_path(const char *orig_path, char *output_path, size_t max_
      *  1. vs0:sys/external/libssl.suprx
      *  2. vs0:sys/external/libhttp.suprx
      *  3. vs0:data/external/cert/CA_LIST.cer
-     *  4. vs0:sys/external/np_auth.suprx
+     *  4. vs0:sys/external/np_manager.suprx
      *  5. vs0:sys/external/np_commerce2.suprx
      *  6. vs0:data/external/webcore/ScePsp2Compat.suprx
      *

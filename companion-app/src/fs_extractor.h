@@ -24,7 +24,7 @@ typedef void (*FsExtractFileCallback)(uint32_t index, uint32_t total,
  *   1. sys/external/libssl.suprx               -> <output_dir>/libssl.suprx
  *   2. sys/external/libhttp.suprx              -> <output_dir>/libhttp.suprx
  *   3. data/external/cert/CA_LIST.cer          -> <output_dir>/CA_LIST.cer
- *   4. sys/external/np_auth.suprx              -> <output_dir>/np_auth.suprx
+ *   4. sys/external/np_manager.suprx           -> <output_dir>/np_manager.suprx
  *   5. sys/external/np_commerce2.suprx         -> <output_dir>/np_commerce2.suprx
  *   6. data/external/webcore/ScePsp2Compat.suprx -> <output_dir>/ScePsp2Compat.suprx
  *

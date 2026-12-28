@@ -11,7 +11,7 @@ The kernel plugin strictly intercepts and redirects ONLY these 6 system targets:
 1. `vs0:sys/external/libssl.suprx` -> `<card>/data/safeconnect/libssl.suprx`
 2. `vs0:sys/external/libhttp.suprx` -> `<card>/data/safeconnect/libhttp.suprx`
 3. `vs0:data/external/cert/CA_LIST.cer` -> `<card>/data/safeconnect/CA_LIST.cer`
-4. `vs0:sys/external/np_auth.suprx` -> `<card>/data/safeconnect/np_auth.suprx`
+4. `vs0:sys/external/np_manager.suprx` -> `<card>/data/safeconnect/np_manager.suprx`
 5. `vs0:sys/external/np_commerce2.suprx` -> `<card>/data/safeconnect/np_commerce2.suprx`
 6. `vs0:data/external/webcore/ScePsp2Compat.suprx` -> `<card>/data/safeconnect/ScePsp2Compat.suprx`
 
