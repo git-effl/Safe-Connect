@@ -194,6 +194,9 @@ void redirect_term(void) {
 }
 
 static int find_target_index(const char *orig_path) {
+    if (!orig_path) {
+        return -1;
+    }
     for (int i = 0; i < TARGET_FILE_COUNT; i++) {
         if (strcmp(orig_path, s_status.items[i].orig_pattern_1) == 0 ||
             strcmp(orig_path, s_status.items[i].orig_pattern_2) == 0) {
@@ -201,6 +204,10 @@ static int find_target_index(const char *orig_path) {
         }
     }
     return -1;
+}
+
+int redirect_find_index(const char *orig_path) {
+    return find_target_index(orig_path);
 }
 
 void redirect_mark_failed(const char *orig_path) {

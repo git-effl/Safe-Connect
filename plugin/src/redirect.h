@@ -72,6 +72,11 @@ void redirect_term(void);
 bool redirect_resolve_path(const char *orig_path, char *output_path, size_t max_len);
 
 /**
+ * @brief Return target index (0..TARGET_FILE_COUNT-1) if orig_path matches one of the 6 targets, else -1.
+ */
+int redirect_find_index(const char *orig_path);
+
+/**
  * @brief Mark a matched target as failed for the current boot so future opens use stock vs0:.
  */
 void redirect_mark_failed(const char *orig_path);
