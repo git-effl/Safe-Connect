@@ -21,7 +21,6 @@
 #include <psp2kern/kernel/sysmem/memtype.h>
 #include <psp2kern/kernel/cpu/cache.h>
 #include <psp2kern/kernel/sm_comm.h>
-#include <psp2kern/kernel/sysroot.h>
 #include <psp2kern/kernel/acmgr.h>
 #include <taihen.h>
 
@@ -154,6 +153,55 @@ static void publish_ipc(void) {
     }
 }
 
+typedef struct __attribute__((packed)) ScntModuleExports {
+    uint16_t size;
+    uint16_t version;
+    uint16_t attribute;
+    uint16_t num_functions;
+    uint32_t num_vars;
+    uint32_t num_tls_vars;
+    uint32_t library_nid;
+    uint32_t lib_name;
+    uint32_t nid_table;
+    uint32_t entry_table;
+} ScntModuleExports;
+
+static uintptr_t find_kernel_export_by_nid(const char *mod_name,
+                                           uint32_t lib_nid,
+                                           uint32_t func_nid) {
+    tai_module_info_t mod_info;
+    memset(&mod_info, 0, sizeof(mod_info));
+    mod_info.size = sizeof(mod_info);
+
+    if (taiGetModuleInfoForKernel(KERNEL_PID, mod_name, &mod_info) < 0) {
+        return 0U;
+    }
+
+    uintptr_t cur = mod_info.exports_start;
+    uintptr_t end = mod_info.exports_end;
+    if (cur == 0U || end <= cur) {
+        return 0U;
+    }
+
+    while (cur + sizeof(ScntModuleExports) <= end) {
+        const ScntModuleExports *exp = (const ScntModuleExports *)cur;
+        if (exp->size < sizeof(ScntModuleExports)) {
+            break;
+        }
+        if (exp->library_nid == lib_nid && exp->nid_table != 0U && exp->entry_table != 0U) {
+            const uint32_t *nids = (const uint32_t *)(uintptr_t)exp->nid_table;
+            const uint32_t *entries = (const uint32_t *)(uintptr_t)exp->entry_table;
+            for (uint16_t i = 0; i < exp->num_functions; i++) {
+                if (nids[i] == func_nid) {
+                    return (uintptr_t)entries[i];
+                }
+            }
+        }
+        cur += exp->size;
+    }
+    return 0U;
+}
+
 static int ensure_update_sm_started(void) {
     if (s_sm_id >= 0) {
         return 0;
@@ -164,12 +212,11 @@ static int ensure_update_sm_started(void) {
     ctx.self_type = 2; /* SM */
 
     typedef int (*ScntSysrootGetSelfAuthFn)(SceUID pid, SceSelfAuthInfo *self_auth_info);
-    uintptr_t fn_addr = 0;
+    uintptr_t fn_addr = find_kernel_export_by_nid("SceSysmem",
+                                                  NID_LIB_SYSROOT_FOR_KERNEL,
+                                                  NID_FUNC_SYSROOT_GET_SELF_AUTH);
     int got_auth = -1;
-    if (module_get_export_func(KERNEL_PID, "SceSysmem",
-                               NID_LIB_SYSROOT_FOR_KERNEL,
-                               NID_FUNC_SYSROOT_GET_SELF_AUTH,
-                               &fn_addr) >= 0 && fn_addr != 0U) {
+    if (fn_addr != 0U) {
         ScntSysrootGetSelfAuthFn fn_get_self_auth = (ScntSysrootGetSelfAuthFn)fn_addr;
         got_auth = fn_get_self_auth(KERNEL_PID, &ctx.request);
     }
