@@ -53,7 +53,7 @@ static void on_download_progress(const DownloadProgress *progress, void *userdat
     } else if (progress->status == DOWNLOAD_STATUS_COMPLETED) {
         psvDebugScreenPrintf("\r  Downloading: 100.0%%              \n");
     } else if (progress->status == DOWNLOAD_STATUS_ERROR) {
-        snprintf(s_status_line, sizeof(s_status_line), "Download error: %s", progress->error_message);
+        snprintf(s_status_line, sizeof(s_status_line), "Download error: %.100s", progress->error_message);
         psvDebugScreenPrintf("\n  Error: %s\n", progress->error_message);
     }
 }
@@ -127,7 +127,7 @@ static void run_installer(StoragePartitionChoice choice) {
     psvDebugScreenPrintf("  Destination: %s\n\n", target.data_dir);
 
     storage_make_dir_recursive(target.data_dir);
-    snprintf(s_pup_path, sizeof(s_pup_path), "%s/PSVUPDAT.PUP", target.data_dir);
+    snprintf(s_pup_path, sizeof(s_pup_path), "%.240s/PSVUPDAT.PUP", target.data_dir);
 
     s_state = INSTALLER_STATE_DOWNLOADING;
     int dl_res = downloader_fetch_pup(OFFICIAL_PUP_URL, s_pup_path, on_download_progress, NULL);

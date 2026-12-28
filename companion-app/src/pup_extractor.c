@@ -461,7 +461,7 @@ int pup_extract_target_modules(const char *pup_path, const char *output_dir,
         if (alloc_res < 0 || !hw_buf) {
             result = (alloc_res < 0) ? alloc_res : -2;
             snprintf(progress.error_message, sizeof(progress.error_message),
-                     "Hardware decrypt failed (%u/%u): %s",
+                     "Hardware decrypt failed (%u/%u): %.72s",
                      (unsigned int)(k + 1U), (unsigned int)vs0_count,
                      hw_diag[0] ? hw_diag : "alloc failed");
             break;
@@ -489,7 +489,7 @@ int pup_extract_target_modules(const char *pup_path, const char *output_dir,
             hw_crypto_release_buffer(hw_buf);
             result = (dec_res < 0) ? dec_res : -7;
             snprintf(progress.error_message, sizeof(progress.error_message),
-                     "Hardware decrypt failed (%u/%u): %s",
+                     "Hardware decrypt failed (%u/%u): %.72s",
                      (unsigned int)(k + 1U), (unsigned int)vs0_count,
                      hw_diag[0] ? hw_diag : "unknown");
             break;
@@ -500,8 +500,17 @@ int pup_extract_target_modules(const char *pup_path, const char *output_dir,
         uint8_t *decomp_buf = NULL;
 
         if (spkg->final_size > spkg->decrypted_size &&
-            spkg->final_size <= (32ULL * 1024ULL * 1024ULL) &&
-            dec_written >= 6U && dec_ptr[0] == 0x78U) {
+            spkg->final_size <= (32ULL * 1024ULL * 1024ULL)) {
+            if (dec_written < 6U || dec_ptr[0] != 0x78U) {
+                hw_crypto_release_buffer(hw_buf);
+                result = -10;
+                snprintf(progress.error_message, sizeof(progress.error_message),
+                         "SPKG (%u/%u) did not yield zlib payload (b0=%02X %02X)",
+                         (unsigned int)(k + 1U), (unsigned int)vs0_count,
+                         (unsigned int)dec_ptr[0],
+                         (dec_written > 1U) ? (unsigned int)dec_ptr[1] : 0U);
+                break;
+            }
             size_t cap = (size_t)spkg->final_size;
             decomp_buf = (uint8_t *)malloc(cap);
             if (!decomp_buf) {
@@ -511,13 +520,19 @@ int pup_extract_target_modules(const char *pup_path, const char *output_dir,
                 break;
             }
             size_t inf_len = 0;
-            if (zlib_inflate_buffer(dec_ptr, dec_written, decomp_buf, cap, &inf_len) == 0 && inf_len > 0) {
-                write_ptr = decomp_buf;
-                write_len = inf_len;
-            } else {
+            int inf_res = zlib_inflate_buffer(dec_ptr, dec_written, decomp_buf, cap, &inf_len);
+            if (inf_res != 0 || inf_len == 0) {
                 free(decomp_buf);
-                decomp_buf = NULL;
+                hw_crypto_release_buffer(hw_buf);
+                result = -11;
+                snprintf(progress.error_message, sizeof(progress.error_message),
+                         "SPKG (%u/%u) inflate failed (%d, sz=0x%X)",
+                         (unsigned int)(k + 1U), (unsigned int)vs0_count,
+                         inf_res, (unsigned int)dec_written);
+                break;
             }
+            write_ptr = decomp_buf;
+            write_len = inf_len;
         } else if (spkg->final_size > 0 && write_len > (size_t)spkg->final_size) {
             write_len = (size_t)spkg->final_size;
         }

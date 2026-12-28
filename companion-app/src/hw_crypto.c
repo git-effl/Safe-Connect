@@ -1,6 +1,7 @@
 /*
- * Clean-room hardware SPKG decryption manager using PS Vita SceSblSsUpdateMgr
- * and the temporary scoped kernel helper (safeconnect_ushelper.skprx).
+ * Clean-room hardware SPKG decryption manager using PS Vita F00D
+ * update_service_sm.self (0x40002) via the temporary PID-scoped kernel helper
+ * (safeconnect_ushelper.skprx).
  * ZERO software AES keys are used.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -10,73 +11,75 @@
 #include <psp2/types.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
+#include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 #include <taihen.h>
 #include <stdio.h>
 #include <string.h>
 
-/*
- * ABI-verified SceSblSsUpdateMgr constants & 0x2C-byte argument block
- * (from VitaSDK vita-headers include/psp2/update.h & db/360/SceSblUpdateMgr.yml).
- * Declared directly so compilation succeeds identically across 2017-2026+ VitaSDK releases.
- */
-#define SCNT_SPACKAGE_REQUEST_EXTRACT            3
-#define SCNT_SPACKAGE_STATE_COMPLETED            5U
-#define SCNT_SPACKAGE_FLAGS_SKIP_SYSVER_CHECK    0x00000005U
-
-typedef struct ScntSpackageArgs {
-    SceSize size;
-    SceUInt32 package_type;
-    void *buffer;
-    SceSize buffer_size;
-    SceUInt32 flags;
-    SceUInt32 reserved[2];
-    SceUInt32 *sequence_number;
-    SceInt32 *request_result;
-    SceUInt32 *request_state;
-    SceUInt32 *written_rate;
-} ScntSpackageArgs;
-
-int sceSblUsAllocateBuffer(SceSize size, void **user_buffer);
-int sceSblUsExtractSpackage(int package_type, const ScntSpackageArgs *args, int *request_id);
-int sceSblUsGetExtractSpackage(int request_type, int request_id, ScntSpackageArgs *args);
-int sceSblUsGetStatus(int request_type, int request_id, const ScntSpackageArgs *args);
-int sceSblUsGetUpdateMode(char *mode);
-int sceSblUsReleaseBuffer(void *user_buffer);
-
 #define TITLE_ID_STR            "SCNT00001"
 #define HELPER_TMP_COPY_PATH    "ux0:data/safeconnect_ushelper_tmp.skprx"
+#define HELPER_READY_TIMEOUT_MS 2000U
 #define SPKG_POLL_TIMEOUT_MS    90000U
 #define ALIGN_4K(x)             (((x) + 0xFFFU) & ~0xFFFU)
-#define ALIGN_1M(x)             (((x) + 0xFFFFFU) & ~0xFFFFFU)
-#define BUF_SENTINEL            ((void *)(uintptr_t)0xDEADBEEFU)
-#define SCNT_HELPER_DIAG_MAGIC  0x53434E54U
+#define MAX_TRACKED_MEMBLOCKS   8
+
+#define SCNT_HELPER_IPC_MAGIC   0x53434E55U /* "SCNU" */
+#define SCNT_IPC_OP_IDLE        0U
+#define SCNT_IPC_OP_DECRYPT_SPKG 1U
+#define SCNT_IPC_OP_DONE        2U
 
 typedef struct ScntHelperArgs {
     SceUID pid;
-    uint32_t user_diag_addr;
+    uint32_t reserved;
+    uint64_t user_ipc_addr;
 } ScntHelperArgs;
 
-typedef struct ScntHelperDiag {
-    uint32_t magic;
-    uint32_t hook_mask;
-    uint32_t ac_hits;
-    uint32_t mem_calls;
-    uint32_t last_tag;
-    int32_t  last_res;
-    uint32_t last_type;
-    uint32_t last_size;
-    uint32_t fail_tag;
-    int32_t  fail_res;
-    uint32_t fail_type;
-    uint32_t fail_size;
-} ScntHelperDiag;
+typedef struct ScntHelperIpc {
+    volatile uint32_t magic;
+    volatile uint32_t seq_req;
+    volatile uint32_t seq_ack;
+    volatile uint32_t op;
+    volatile uint32_t pkg_type;
+    volatile uint32_t alloc_size;
+    volatile uint32_t spkg_size;
+    volatile int32_t  result;
+    volatile int32_t  f00d_resp;
+    volatile uint32_t stage;
+    volatile uint32_t pa_count;
+    volatile uint32_t mem_type_used;
+    volatile uint32_t variant_used;
+    volatile uint32_t reserved;
+    volatile uint64_t user_buf_addr;
+} ScntHelperIpc;
+
+typedef struct TrackedUserBlock {
+    void *base;
+    SceUID uid;
+} TrackedUserBlock;
 
 static bool s_initialized = false;
 static SceUID s_helper_modid = -1;
 static bool s_copied_tmp_helper = false;
 static HwCryptoStats s_stats;
-static ScntHelperDiag s_helper_diag;
+static ScntHelperIpc s_ipc;
+static uint32_t s_next_seq = 1U;
+static TrackedUserBlock s_blocks[MAX_TRACKED_MEMBLOCKS];
+
+static const char *stage_name(uint32_t stage) {
+    switch (stage) {
+        case 1U: return "bad_args";
+        case 2U: return "start_sm";
+        case 3U: return "alloc_kmem";
+        case 4U: return "copy_from_user";
+        case 5U: return "pa_vec";
+        case 6U: return "sm_call";
+        case 7U: return "f00d_resp";
+        case 8U: return "copy_to_user";
+        default: return "ok";
+    }
+}
 
 static int copy_app0_helper_to_tmp(const char *dst_path) {
     SceUID in_fd = sceIoOpen("app0:safeconnect_ushelper.skprx", SCE_O_RDONLY, 0);
@@ -124,18 +127,24 @@ int hw_crypto_init(void) {
     }
 
     memset(&s_stats, 0, sizeof(s_stats));
+    memset(&s_blocks, 0, sizeof(s_blocks));
+    for (int i = 0; i < MAX_TRACKED_MEMBLOCKS; i++) {
+        s_blocks[i].uid = -1;
+    }
     s_helper_modid = -1;
     s_copied_tmp_helper = false;
+    s_next_seq = 1U;
 
     SceUID pid = sceKernelGetProcessId();
     if (pid <= 0) {
         return (pid < 0) ? pid : -1;
     }
 
-    memset(&s_helper_diag, 0, sizeof(s_helper_diag));
+    memset((void *)&s_ipc, 0, sizeof(s_ipc));
     ScntHelperArgs helper_args;
     helper_args.pid = pid;
-    helper_args.user_diag_addr = (uint32_t)(uintptr_t)&s_helper_diag;
+    helper_args.reserved = 0U;
+    helper_args.user_ipc_addr = (uint64_t)(uintptr_t)&s_ipc;
 
     const char *candidates[] = {
         "ux0:app/" TITLE_ID_STR "/safeconnect_ushelper.skprx",
@@ -173,6 +182,16 @@ int hw_crypto_init(void) {
         return (last_err < 0) ? last_err : -1;
     }
 
+    uint32_t waited = 0;
+    while (s_ipc.magic != SCNT_HELPER_IPC_MAGIC && waited < HELPER_READY_TIMEOUT_MS) {
+        sceKernelDelayThread(2000);
+        waited += 2U;
+    }
+    if (s_ipc.magic != SCNT_HELPER_IPC_MAGIC) {
+        hw_crypto_term();
+        return -10;
+    }
+
     s_stats.hardware_engine_ready = true;
     s_stats.helper_module_loaded = true;
     s_initialized = true;
@@ -199,12 +218,12 @@ int hw_crypto_alloc_buffer(size_t size, void **out_buf, size_t *out_alloc_size,
     if (out_error) *out_error = 0;
     if (out_diag && out_diag_max > 0) out_diag[0] = '\0';
 
-    if (!out_buf || size == 0 || size > (64U * 1024U * 1024U)) {
+    if (!out_buf || size == 0 || size > (32U * 1024U * 1024U)) {
         if (out_error) *out_error = -1;
         if (out_diag && out_diag_max > 0) {
             snprintf(out_diag, out_diag_max,
                      "bad size 0x%X (max 0x%X)",
-                     (unsigned int)size, 64U * 1024U * 1024U);
+                     (unsigned int)size, 32U * 1024U * 1024U);
         }
         return -1;
     }
@@ -220,93 +239,51 @@ int hw_crypto_alloc_buffer(size_t size, void **out_buf, size_t *out_alloc_size,
         }
     }
 
-    static void *s_alloc_out = NULL;
-    SceSize try_sizes[2];
-    int try_count = 0;
-
-    SceSize align_4k = (SceSize)ALIGN_4K(size);
-    SceSize align_1m = (SceSize)ALIGN_1M(size);
-    try_sizes[try_count++] = align_4k;
-    if (align_1m != align_4k && align_1m <= (64U * 1024U * 1024U)) {
-        try_sizes[try_count++] = align_1m;
-    }
-
-    int first_res = 0;
-    void *first_buf = NULL;
-    int first_wrote = 0;
-    int last_res = 0;
-
-    for (int i = 0; i < try_count; i++) {
-        s_alloc_out = BUF_SENTINEL;
-        int res = sceSblUsAllocateBuffer(try_sizes[i], &s_alloc_out);
-        void *got = s_alloc_out;
-        int wrote = (got != BUF_SENTINEL) ? 1 : 0;
-        if (!wrote) {
-            got = NULL;
-        }
-
-        if (i == 0) {
-            first_res = res;
-            first_buf = got;
-            first_wrote = wrote;
-        }
-        last_res = res;
-
-        if (res >= 0 && got != NULL) {
-            *out_buf = got;
-            if (out_alloc_size) *out_alloc_size = (size_t)try_sizes[i];
-            return 0;
+    int slot = -1;
+    for (int i = 0; i < MAX_TRACKED_MEMBLOCKS; i++) {
+        if (s_blocks[i].uid < 0 && s_blocks[i].base == NULL) {
+            slot = i;
+            break;
         }
     }
-
-    /* Diagnose why allocation returned NULL: test 4 KiB slot and update-mode ACL. */
-    s_alloc_out = BUF_SENTINEL;
-    int probe_res = sceSblUsAllocateBuffer(0x1000U, &s_alloc_out);
-    void *probe_buf = (s_alloc_out != BUF_SENTINEL) ? s_alloc_out : NULL;
-    int probe_wrote = (s_alloc_out != BUF_SENTINEL) ? 1 : 0;
-    if (probe_res >= 0 && probe_buf != NULL) {
-        sceSblUsReleaseBuffer(probe_buf);
+    if (slot < 0) {
+        if (out_error) *out_error = -2;
+        if (out_diag && out_diag_max > 0) {
+            snprintf(out_diag, out_diag_max, "no free buffer slot");
+        }
+        return -2;
     }
 
-    char mode = 0;
-    int um_res = sceSblUsGetUpdateMode(&mode);
-
-    int err = (first_res < 0) ? first_res : ((last_res < 0) ? last_res : -2);
-    if (out_error) *out_error = err;
-    if (out_diag && out_diag_max > 0) {
-        if (s_helper_diag.magic == SCNT_HELPER_DIAG_MAGIC) {
-            char ev_kind = (s_helper_diag.fail_tag != 0U) ? 'f' : 'l';
-            uint32_t ev_tag = (s_helper_diag.fail_tag != 0U)
-                ? s_helper_diag.fail_tag : s_helper_diag.last_tag;
-            int32_t ev_res = (s_helper_diag.fail_tag != 0U)
-                ? s_helper_diag.fail_res : s_helper_diag.last_res;
-            uint32_t ev_type = (s_helper_diag.fail_tag != 0U)
-                ? s_helper_diag.fail_type : s_helper_diag.last_type;
-            uint32_t ev_size = (s_helper_diag.fail_tag != 0U)
-                ? s_helper_diag.fail_size : s_helper_diag.last_size;
-            char tag_ch = (ev_tag >= 32U && ev_tag <= 126U) ? (char)ev_tag : '-';
+    SceSize aligned = (SceSize)ALIGN_4K(size);
+    SceUID uid = sceKernelAllocMemBlock("scnt_spkg_u", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, aligned, NULL);
+    if (uid < 0) {
+        if (out_error) *out_error = uid;
+        if (out_diag && out_diag_max > 0) {
             snprintf(out_diag, out_diag_max,
-                     "a=%X/%X(%d) p=%X/%X u=%X/%X hm=%X ac=%u m=%u %c=%c:%X/%X/%X",
-                     (unsigned int)first_res, (unsigned int)(uintptr_t)first_buf, first_wrote,
-                     (unsigned int)probe_res, (unsigned int)(uintptr_t)probe_buf,
-                     (unsigned int)um_res, (unsigned int)(unsigned char)mode,
-                     (unsigned int)s_helper_diag.hook_mask,
-                     (unsigned int)s_helper_diag.ac_hits,
-                     (unsigned int)s_helper_diag.mem_calls,
-                     ev_kind, tag_ch,
-                     (unsigned int)ev_res,
-                     (unsigned int)ev_type,
-                     (unsigned int)ev_size);
-        } else {
-            snprintf(out_diag, out_diag_max,
-                     "a=%X/%X w=%d sz=%X p=%X/%X(%d) u=%X/%X",
-                     (unsigned int)first_res, (unsigned int)(uintptr_t)first_buf, first_wrote,
-                     (unsigned int)align_4k,
-                     (unsigned int)probe_res, (unsigned int)(uintptr_t)probe_buf, probe_wrote,
-                     (unsigned int)um_res, (unsigned int)(unsigned char)mode);
+                     "ualloc uid=0x%08X sz=0x%X",
+                     (unsigned int)uid, (unsigned int)aligned);
         }
+        return uid;
     }
-    return err;
+
+    void *base = NULL;
+    int base_res = sceKernelGetMemBlockBase(uid, &base);
+    if (base_res < 0 || base == NULL) {
+        sceKernelFreeMemBlock(uid);
+        int err = (base_res < 0) ? base_res : -3;
+        if (out_error) *out_error = err;
+        if (out_diag && out_diag_max > 0) {
+            snprintf(out_diag, out_diag_max, "ubase res=0x%08X", (unsigned int)err);
+        }
+        return err;
+    }
+
+    s_blocks[slot].uid = uid;
+    s_blocks[slot].base = base;
+
+    *out_buf = base;
+    if (out_alloc_size) *out_alloc_size = (size_t)aligned;
+    return 0;
 }
 
 int hw_crypto_decrypt_spkg_inplace(uint32_t pkg_type,
@@ -329,89 +306,75 @@ int hw_crypto_decrypt_spkg_inplace(uint32_t pkg_type,
         return -1;
     }
 
-    SceUInt32 seq = 0;
-    SceInt32 req_result = 0;
-    SceUInt32 req_state = 0;
-    SceUInt32 written_rate = 0;
-    int req_id = 0;
-
-    ScntSpackageArgs args;
-    memset(&args, 0, sizeof(args));
-    args.size = sizeof(args);
-    args.package_type = (SceUInt32)pkg_type;
-    args.buffer = user_buf;
-    args.buffer_size = (SceSize)alloc_size;
-    args.flags = SCNT_SPACKAGE_FLAGS_SKIP_SYSVER_CHECK;
-    args.sequence_number = &seq;
-    args.request_result = &req_result;
-    args.request_state = &req_state;
-    args.written_rate = &written_rate;
-
-    int res = sceSblUsExtractSpackage((int)pkg_type, &args, &req_id);
-    if (res < 0) {
-        if (out_error) *out_error = res;
+    if (!s_initialized || s_ipc.magic != SCNT_HELPER_IPC_MAGIC) {
+        if (out_error) *out_error = -2;
         if (out_diag && out_diag_max > 0) {
-            snprintf(out_diag, out_diag_max,
-                     "extract res=0x%08X req=%d sz=0x%X",
-                     (unsigned int)res, req_id, (unsigned int)alloc_size);
+            snprintf(out_diag, out_diag_max, "helper not ready (0x%08X)", (unsigned int)s_ipc.magic);
         }
-        return res;
+        return -2;
     }
+
+    uint32_t req_seq = s_next_seq++;
+    if (s_next_seq == 0U) {
+        s_next_seq = 1U;
+    }
+
+    s_ipc.pkg_type = pkg_type;
+    s_ipc.user_buf_addr = (uint64_t)(uintptr_t)user_buf;
+    s_ipc.alloc_size = (uint32_t)alloc_size;
+    s_ipc.spkg_size = (uint32_t)spkg_size;
+    s_ipc.result = -1;
+    s_ipc.f00d_resp = 0;
+    s_ipc.stage = 0U;
+    s_ipc.seq_req = req_seq;
+    __sync_synchronize();
+    s_ipc.op = SCNT_IPC_OP_DECRYPT_SPKG;
 
     uint32_t waited_ms = 0;
-    while (waited_ms < SPKG_POLL_TIMEOUT_MS) {
-        res = sceSblUsGetStatus(SCNT_SPACKAGE_REQUEST_EXTRACT, req_id, &args);
-        if (res < 0) {
-            if (out_error) *out_error = res;
-            if (out_diag && out_diag_max > 0) {
-                snprintf(out_diag, out_diag_max,
-                         "status res=0x%08X st=%u rr=0x%08X",
-                         (unsigned int)res, (unsigned int)req_state, (unsigned int)req_result);
-            }
-            return res;
-        }
-        if (req_state == SCNT_SPACKAGE_STATE_COMPLETED) {
-            break;
-        }
-        sceKernelDelayThread(1000);
-        waited_ms++;
+    while (s_ipc.seq_ack != req_seq && waited_ms < SPKG_POLL_TIMEOUT_MS) {
+        sceKernelDelayThread(2000);
+        waited_ms += 2U;
     }
 
-    if (req_state != SCNT_SPACKAGE_STATE_COMPLETED) {
+    if (s_ipc.seq_ack != req_seq) {
+        s_ipc.op = SCNT_IPC_OP_IDLE;
         if (out_error) *out_error = -3;
         if (out_diag && out_diag_max > 0) {
             snprintf(out_diag, out_diag_max,
-                     "timeout st=%u rr=0x%08X rate=%u",
-                     (unsigned int)req_state, (unsigned int)req_result, (unsigned int)written_rate);
+                     "timeout ack=%u req=%u st=%s",
+                     (unsigned int)s_ipc.seq_ack,
+                     (unsigned int)req_seq,
+                     stage_name(s_ipc.stage));
         }
         return -3;
     }
 
-    if (req_result < 0) {
-        if (out_error) *out_error = req_result;
+    int res = (int)s_ipc.result;
+    int f00d_resp = (int)s_ipc.f00d_resp;
+    s_ipc.op = SCNT_IPC_OP_IDLE;
+
+    if (res < 0) {
+        if (out_error) *out_error = res;
         if (out_diag && out_diag_max > 0) {
             snprintf(out_diag, out_diag_max,
-                     "f00d rr=0x%08X st=%u seq=%u",
-                     (unsigned int)req_result, (unsigned int)req_state, (unsigned int)seq);
+                     "%s res=0x%08X f00d=0x%08X pa=%u mt=0x%X v=%u",
+                     stage_name(s_ipc.stage),
+                     (unsigned int)res,
+                     (unsigned int)f00d_resp,
+                     (unsigned int)s_ipc.pa_count,
+                     (unsigned int)s_ipc.mem_type_used,
+                     (unsigned int)s_ipc.variant_used);
         }
-        return req_result;
+        return res;
     }
 
-    ScntSpackageArgs get_args;
-    memset(&get_args, 0, sizeof(get_args));
-    get_args.size = sizeof(get_args);
-    get_args.buffer = user_buf;
-    get_args.buffer_size = (SceSize)alloc_size;
-    (void)sceSblUsGetExtractSpackage(SCNT_SPACKAGE_REQUEST_EXTRACT, req_id, &get_args);
-
-    const uint8_t *dec_ptr = (const uint8_t *)(get_args.buffer ? get_args.buffer : user_buf);
+    const uint8_t *dec_ptr = (const uint8_t *)user_buf;
     size_t payload_offset = 0;
     size_t payload_size = spkg_size;
 
     /*
-     * F00D update_service_sm decrypts SPKG sections in-place inside the SCE\0 buffer.
-     * Check whether the SCE\0 container header is still present at byte 0; if so,
-     * extract from header_length + 0x80, bounded by data_length - 0x80.
+     * F00D update_service_sm (0x40002) decrypts SPKG sections in-place inside the SCE\0 buffer.
+     * Extract payload from header_length + 0x80, bounded by data_length - 0x80.
      */
     if (dec_ptr[0] == 'S' && dec_ptr[1] == 'C' && dec_ptr[2] == 'E' && dec_ptr[3] == 0x00) {
         uint64_t sce_hdr_len = read_le64(dec_ptr + 0x10);
@@ -430,7 +393,9 @@ int hw_crypto_decrypt_spkg_inplace(uint32_t pkg_type,
     if (payload_size == 0) {
         if (out_error) *out_error = -7;
         if (out_diag && out_diag_max > 0) {
-            snprintf(out_diag, out_diag_max, "empty payload sz=0x%X", (unsigned int)spkg_size);
+            snprintf(out_diag, out_diag_max,
+                     "empty payload sz=0x%X f00d=0x%08X",
+                     (unsigned int)spkg_size, (unsigned int)f00d_resp);
         }
         return -7;
     }
@@ -444,8 +409,16 @@ int hw_crypto_decrypt_spkg_inplace(uint32_t pkg_type,
 }
 
 void hw_crypto_release_buffer(void *user_buf) {
-    if (user_buf) {
-        sceSblUsReleaseBuffer(user_buf);
+    if (!user_buf) {
+        return;
+    }
+    for (int i = 0; i < MAX_TRACKED_MEMBLOCKS; i++) {
+        if (s_blocks[i].base == user_buf && s_blocks[i].uid >= 0) {
+            sceKernelFreeMemBlock(s_blocks[i].uid);
+            s_blocks[i].uid = -1;
+            s_blocks[i].base = NULL;
+            return;
+        }
     }
 }
 
@@ -497,6 +470,13 @@ void hw_crypto_get_stats(HwCryptoStats *stats) {
 }
 
 void hw_crypto_term(void) {
+    for (int i = 0; i < MAX_TRACKED_MEMBLOCKS; i++) {
+        if (s_blocks[i].uid >= 0) {
+            sceKernelFreeMemBlock(s_blocks[i].uid);
+            s_blocks[i].uid = -1;
+            s_blocks[i].base = NULL;
+        }
+    }
     if (s_helper_modid >= 0) {
         int stop_res = 0;
         taiStopUnloadKernelModule(s_helper_modid, 0, NULL, 0, NULL, &stop_res);

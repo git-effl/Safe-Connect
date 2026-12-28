@@ -23,7 +23,7 @@ LIBS     = -lSceDisplay_stub \
            -lScePower_stub \
            -lSceRtc_stub \
            -lSceSysmodule_stub \
-           -lSceSblUpdateMgr_stub \
+           -lSceSysmem_stub \
            -ltaihen_stub
 
 PREFIX   = arm-vita-eabi
@@ -39,6 +39,9 @@ $(HELPER):
 $(TARGET).vpk: eboot.bin param.sfo $(HELPER)
 	vita-pack-vpk -s param.sfo -b eboot.bin \
 		-a $(HELPER)=safeconnect_ushelper.skprx \
+		-a sce_sys/icon0.png=sce_sys/icon0.png \
+		-a sce_sys/livearea/contents/bg.png=sce_sys/livearea/contents/bg.png \
+		-a sce_sys/livearea/contents/startup.png=sce_sys/livearea/contents/startup.png \
 		-a sce_sys/livearea/contents/template.xml=sce_sys/livearea/contents/template.xml \
 		$@
 

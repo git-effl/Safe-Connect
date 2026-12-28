@@ -4,11 +4,10 @@
  * Loaded solely during official PSVUPDAT.PUP vs0 SPKG extraction and
  * immediately stopped & unloaded right after extraction completes.
  *
- * Hooks ONLY imports of "SceSblUpdateMgr" scoped to the companion app's PID:
- *  - Clears SCE_SBL_ERROR_SL_ESYSVER (0x800F0237) from update_service_sm (0x40002)
- *    after F00D has already decrypted the 3.74 SPKG chunk in hardware.
- *  - Grants SceSblUpdateMgr caller access-control and external-storage checks
- *    exclusively for the companion process PID while loaded.
+ * Runs a dedicated kernel worker thread that invokes Sony's hardware F00D
+ * secure module ("os0:sm/update_service_sm.self", cmd 0x40002 /
+ * SCE_SBL_SM_COMM_FID_SM_AUTH_SPKG) directly via SceSblSmCommForKernel.
+ * Zero software AES keys or F00D keys are used.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -17,391 +16,500 @@
 #include <psp2kern/kernel/threadmgr.h>
 #include <psp2kern/kernel/sysclib.h>
 #include <psp2kern/kernel/sysmem.h>
-#include <taihen.h>
+#include <psp2kern/kernel/sysmem/address_space.h>
+#include <psp2kern/kernel/sysmem/data_transfers.h>
+#include <psp2kern/kernel/sysmem/memtype.h>
+#include <psp2kern/kernel/cpu/cache.h>
+#include <psp2kern/kernel/sm_comm.h>
+#include <psp2kern/kernel/sysroot.h>
+#include <psp2kern/kernel/acmgr.h>
 
-#define NID_SM_COMM_CALL_FUNC                 0xDB9FC204
-#define NID_SYSROOT_USE_EXTERNAL_STORAGE      0x55392965
-#define NID_SYSROOT_IS_UPDATE_MODE            0xB0E1FC67
+#ifndef KERNEL_PID
+#define KERNEL_PID 0x10005
+#endif
 
-#define NID_ACMGR_IS_SYSTEM_DRIVER            0x8612B243
-#define NID_ACMGR_IS_SYSTEM_KERNEL            0x930CD037
-#define NID_ACMGR_IS_UPDATER_DRIVER           0x962CD237
-#define NID_ACMGR_IS_UPDATER_KERNEL           0x98B28671
-#define NID_ACMGR_IS_NONGAME_DRIVER           0x6C5AB07F
-#define NID_ACMGR_IS_NONGAME_KERNEL           0x3F99279F
-#define NID_ACMGR_IS_NONGAME_OR_GAME_DRIVER   0x8A54DF3A
-#define NID_ACMGR_IS_NONGAME_OR_GAME_KERNEL   0x570D6AD3
-#define NID_ACMGR_IS_DEV_MODE_DRIVER          0xE87D1777
-#define NID_ACMGR_IS_DEV_MODE_KERNEL          0xBBA13D9C
-#define NID_ACMGR_IS_ALLOW_LOOPBACK_DRIVER    0x4DB7F512
-#define NID_ACMGR_IS_ALLOW_LOOPBACK_KERNEL    0x384D20FD
-#define NID_ACMGR_IS_ALLOW_MS_MOUNT_DRIVER    0x0B6E6CD7
-#define NID_ACMGR_IS_ALLOW_MS_MOUNT_KERNEL    0xF5AD56E4
-#define NID_ACMGR_HAS_CAPABILITY_DRIVER       0xC2D1F2FC
-#define NID_ACMGR_HAS_CAPABILITY_KERNEL       0x9EDAF856
-#define NID_ACMGR_GET_PAID_DRIVER             0x96AF69BD
-#define NID_ACMGR_GET_PAID_KERNEL             0x7C2AF978
-#define NID_ACMGR_IS_ROOT_DRIVER              0x0948F41C
-#define NID_ACMGR_IS_ROOT_KERNEL              0x31C23B66
-#define NID_ACMGR_IS_SCESHELL_DRIVER          0x991FDC15
-#define NID_ACMGR_IS_SCESHELL_KERNEL          0xF9FEF5F0
+#define UPDATE_SERVICE_SM_PATH          "os0:sm/update_service_sm.self"
+#define SCE_SBL_SM_COMM_FID_SM_AUTH_SPKG 0x40002U
+#define SCE_SBL_ERROR_SL_EINVAL         0x800F0216U
+#define SCE_SBL_ERROR_SL_ESYSVER        0x800F0237U
 
-#define NID_SYSMEM_ALLOC_MEMBLOCK             0xC94850C9
-#define NID_SYSMEM_ALLOC_PART_MEMBLOCK        0x5FFE4B79
-#define NID_SYSMEM_USER_MAP                   0x278BC201
-#define NID_SYSMEM_PROC_USER_MAP              0x0091D74D
-#define NID_SYSMEM_USER_MAP_FLAGS             0x7D4F8B5F
-#define NID_SYSMEM_MAP_MEMBLOCK               0x58D21746
-#define NID_SYSMEM_MAP_MEMBLOCK_FLAG          0x04059C4B
+#define SCNT_HELPER_IPC_MAGIC           0x53434E55U /* "SCNU" */
+#define SCNT_IPC_OP_IDLE                0U
+#define SCNT_IPC_OP_DECRYPT_SPKG        1U
+#define SCNT_IPC_OP_DONE                2U
 
-#define SCE_SBL_SM_COMM_FID_SM_AUTH_SPKG      0x40002U
-#define SCE_SBL_ERROR_SL_ESYSVER              ((int)0x800F0237U)
-#define SCE_UPDATER_AUTH_ID                   0x2800800000000002ULL
+#define SCNT_STAGE_NONE                 0U
+#define SCNT_STAGE_BAD_ARGS             1U
+#define SCNT_STAGE_START_SM             2U
+#define SCNT_STAGE_ALLOC_KMEM           3U
+#define SCNT_STAGE_COPY_FROM_USER       4U
+#define SCNT_STAGE_PA_VEC               5U
+#define SCNT_STAGE_SM_CALL              6U
+#define SCNT_STAGE_F00D_RESP            7U
+#define SCNT_STAGE_COPY_TO_USER         8U
 
-#define SCNT_HELPER_DIAG_MAGIC                0x53434E54U
-#define MAX_HELPER_HOOKS                      32
+#define SCNT_MAX_PA_RANGES              0x1F1U /* (0xFC0 - 0x38) / 8 */
+#define SCNT_MAX_SPKG_BYTES             (32U * 1024U * 1024U)
+#define SCNT_COPY_CHUNK_BYTES           (256U * 1024U)
+#define ALIGN_4K(x)                     (((x) + 0xFFFU) & ~0xFFFU)
+#define ALIGN_1M(x)                     (((x) + 0xFFFFFU) & ~0xFFFFFU)
 
 typedef struct ScntHelperArgs {
     SceUID pid;
-    uint32_t user_diag_addr;
+    uint32_t reserved;
+    uint64_t user_ipc_addr;
 } ScntHelperArgs;
 
-typedef struct ScntHelperDiag {
+typedef struct ScntHelperIpc {
     uint32_t magic;
-    uint32_t hook_mask;
-    uint32_t ac_hits;
-    uint32_t mem_calls;
-    uint32_t last_tag;
-    int32_t  last_res;
-    uint32_t last_type;
-    uint32_t last_size;
-    uint32_t fail_tag;
-    int32_t  fail_res;
-    uint32_t fail_type;
-    uint32_t fail_size;
-} ScntHelperDiag;
+    uint32_t seq_req;
+    uint32_t seq_ack;
+    uint32_t op;
+    uint32_t pkg_type;
+    uint32_t alloc_size;
+    uint32_t spkg_size;
+    int32_t  result;
+    int32_t  f00d_resp;
+    uint32_t stage;
+    uint32_t pa_count;
+    uint32_t mem_type_used;
+    uint32_t variant_used;
+    uint32_t reserved;
+    uint64_t user_buf_addr;
+} ScntHelperIpc;
+
+typedef struct __attribute__((packed)) ScntSmAuthSpkgCmd {
+    uint64_t unk0;
+    uint64_t mode;
+    SceKernelPAVector outer_vec;
+    SceKernelPAVector pkg_vec;
+    SceKernelPARange entries[SCNT_MAX_PA_RANGES];
+} ScntSmAuthSpkgCmd;
+
+typedef char scnt_assert_cmd_size[
+    (sizeof(void *) != 4U || sizeof(ScntSmAuthSpkgCmd) == 0xFC0U) ? 1 : -1
+];
 
 static SceUID s_target_pid = -1;
-static void *s_user_diag = NULL;
-static ScntHelperDiag s_diag;
-static SceUID s_hooks[MAX_HELPER_HOOKS];
-static tai_hook_ref_t s_refs[MAX_HELPER_HOOKS];
-static int s_hook_count = 0;
+static void *s_user_ipc = NULL;
+static SceUID s_worker_thid = -1;
+static volatile int s_stop_requested = 0;
+static SceSblSmCommId s_sm_id = -1;
 
-static void flush_diag(void) {
-    if (s_target_pid > 0 && s_user_diag != NULL) {
-        (void)ksceKernelCopyToUserProc(s_target_pid, s_user_diag, &s_diag, sizeof(s_diag));
+/* Keep 4 KiB command buffer & PA range array out of thread stack. */
+static ScntSmAuthSpkgCmd s_cmd;
+static SceKernelPARange s_pkg_ranges[SCNT_MAX_PA_RANGES];
+static SceKernelPARange s_outer_ranges[SCNT_MAX_PA_RANGES];
+static ScntHelperIpc s_ipc;
+
+static int copy_from_user_chunked(SceUID pid, void *kdst, uint64_t uaddr, uint32_t len) {
+    uint32_t off = 0;
+    while (off < len) {
+        uint32_t chunk = len - off;
+        if (chunk > SCNT_COPY_CHUNK_BYTES) {
+            chunk = SCNT_COPY_CHUNK_BYTES;
+        }
+        int res = ksceKernelCopyFromUserProc(
+            pid,
+            (uint8_t *)kdst + off,
+            (const void *)(uintptr_t)(uaddr + off),
+            (SceSize)chunk
+        );
+        if (res < 0) {
+            return res;
+        }
+        off += chunk;
+    }
+    return 0;
+}
+
+static int copy_to_user_chunked(SceUID pid, uint64_t uaddr, const void *ksrc, uint32_t len) {
+    uint32_t off = 0;
+    while (off < len) {
+        uint32_t chunk = len - off;
+        if (chunk > SCNT_COPY_CHUNK_BYTES) {
+            chunk = SCNT_COPY_CHUNK_BYTES;
+        }
+        int res = ksceKernelCopyToUserProc(
+            pid,
+            (void *)(uintptr_t)(uaddr + off),
+            (const uint8_t *)ksrc + off,
+            (SceSize)chunk
+        );
+        if (res < 0) {
+            return res;
+        }
+        off += chunk;
+    }
+    return 0;
+}
+
+static void publish_ipc(void) {
+    if (s_target_pid > 0 && s_user_ipc != NULL) {
+        (void)ksceKernelCopyToUserProc(s_target_pid, s_user_ipc, &s_ipc, sizeof(s_ipc));
     }
 }
 
-static int is_target_pid(SceUID pid) {
-    if (s_target_pid <= 0) {
+static int ensure_update_sm_started(void) {
+    if (s_sm_id >= 0) {
         return 0;
     }
-    SceUID eff = (pid == 0) ? ksceKernelGetProcessId() : pid;
-    return (eff == s_target_pid) ? 1 : 0;
-}
 
-static int is_current_target(void) {
-    return (s_target_pid > 0 && ksceKernelGetProcessId() == s_target_pid) ? 1 : 0;
-}
+    SceSblSmCommContext130 ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.self_type = 2; /* SM */
 
-static void record_mem_event(uint32_t tag, int32_t res, uint32_t type_arg, uint32_t size_arg) {
-    s_diag.mem_calls++;
-    s_diag.last_tag = tag;
-    s_diag.last_res = res;
-    s_diag.last_type = type_arg;
-    s_diag.last_size = size_arg;
-    if (res < 0 && s_diag.fail_tag == 0U) {
-        s_diag.fail_tag = tag;
-        s_diag.fail_res = res;
-        s_diag.fail_type = type_arg;
-        s_diag.fail_size = size_arg;
+    if (ksceSysrootGetSelfAuthInfo(KERNEL_PID, &ctx.spawner_self_auth_info) < 0) {
+        ctx.spawner_self_auth_info.program_authority_id = 0x2800000000000001ULL;
     }
-    flush_diag();
+
+    SceUInt32 media_type = SCE_SBL_ACMGR_MEDIA_TYPE_OS; /* 2 */
+    (void)ksceSblACMgrGetMediaType(UPDATE_SERVICE_SM_PATH, &media_type);
+    ctx.media_type = media_type;
+
+    SceSblSmCommId sm_id = -1;
+    int res = ksceSblSmCommStartSmFromFile(
+        1,
+        UPDATE_SERVICE_SM_PATH,
+        0,
+        (SceAuthInfo *)&ctx,
+        &sm_id
+    );
+    if (res < 0) {
+        return res;
+    }
+    if (sm_id < 0) {
+        return -1;
+    }
+
+    s_sm_id = sm_id;
+    return 0;
 }
 
-static int hook_ksceSblSmCommCallFunc_patched(
-    int id, unsigned int service_id, int *f00d_resp, void *data, int size
-) {
-    int res = TAI_CONTINUE(int, s_refs[0], id, service_id, f00d_resp, data, size);
-    if (service_id == SCE_SBL_SM_COMM_FID_SM_AUTH_SPKG &&
-        f00d_resp != NULL && *f00d_resp == SCE_SBL_ERROR_SL_ESYSVER) {
-        /* F00D update_service_sm decrypts SPKG in-place before returning sysver mismatch. */
-        *f00d_resp = 0;
+static void stop_update_sm(void) {
+    if (s_sm_id >= 0) {
+        SceSblSmCommPair stop_pair;
+        memset(&stop_pair, 0, sizeof(stop_pair));
+        (void)ksceSblSmCommStopSm(s_sm_id, &stop_pair);
+        s_sm_id = -1;
     }
+}
+
+static int call_auth_spkg_variant(const SceKernelPAVector *pkg_vec,
+                                  uint32_t variant,
+                                  SceUInt32 *out_f00d_resp) {
+    memset(&s_cmd, 0, sizeof(s_cmd));
+    s_cmd.unk0 = 0ULL;
+    s_cmd.mode = 1ULL;
+
+    if (variant == 1U || variant == 2U) {
+        s_cmd.outer_vec.size = (SceSize)sizeof(SceKernelPAVector);
+        s_cmd.outer_vec.list_size = SCNT_MAX_PA_RANGES;
+        s_cmd.outer_vec.ret_length = (variant == 1U)
+            ? (uint32_t)(pkg_vec->ret_count * sizeof(SceKernelPARange))
+            : pkg_vec->ret_length;
+        s_cmd.outer_vec.ret_count = pkg_vec->ret_count;
+        s_cmd.outer_vec.ranges = NULL;
+
+        s_cmd.pkg_vec.size = (SceSize)sizeof(SceKernelPAVector);
+        s_cmd.pkg_vec.list_size = SCNT_MAX_PA_RANGES;
+        s_cmd.pkg_vec.ret_length = pkg_vec->ret_length;
+        s_cmd.pkg_vec.ret_count = pkg_vec->ret_count;
+        s_cmd.pkg_vec.ranges = NULL;
+
+        memcpy(s_cmd.entries, s_pkg_ranges, (size_t)pkg_vec->ret_count * sizeof(SceKernelPARange));
+        return ksceSblSmCommCallFunc(
+            s_sm_id,
+            SCE_SBL_SM_COMM_FID_SM_AUTH_SPKG,
+            out_f00d_resp,
+            &s_cmd,
+            (SceSize)sizeof(s_cmd)
+        );
+    }
+
+    /* Variant 3: 2-level PA vector with inner SceKernelPARange list in dedicated kernel page. */
+    SceUID inner_uid = ksceKernelAllocMemBlock(
+        "scnt_inner_pa",
+        SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_ROOT_RW,
+        0x1000U,
+        NULL
+    );
+    if (inner_uid < 0) {
+        return inner_uid;
+    }
+
+    void *inner_base = NULL;
+    int res = ksceKernelGetMemBlockBase(inner_uid, &inner_base);
+    if (res < 0 || inner_base == NULL) {
+        ksceKernelFreeMemBlock(inner_uid);
+        return (res < 0) ? res : -1;
+    }
+
+    uint32_t inner_bytes = (uint32_t)(pkg_vec->ret_count * sizeof(SceKernelPARange));
+    memset(inner_base, 0, 0x1000U);
+    memcpy(inner_base, s_pkg_ranges, inner_bytes);
+    ksceKernelDcacheCleanInvalidateRange(inner_base, 0x1000U);
+
+    SceKernelVARange outer_va;
+    outer_va.addr = (uint32_t)(uintptr_t)inner_base;
+    outer_va.size = (SceSize)0x1000U;
+
+    SceKernelPAVector outer_vec;
+    memset(&outer_vec, 0, sizeof(outer_vec));
+    outer_vec.size = (SceSize)sizeof(SceKernelPAVector);
+    outer_vec.list_size = SCNT_MAX_PA_RANGES;
+    outer_vec.ranges = s_outer_ranges;
+
+    res = ksceKernelVARangeToPAVector(&outer_va, &outer_vec);
+    if (res >= 0 && outer_vec.ret_count >= 1U && outer_vec.ret_count <= SCNT_MAX_PA_RANGES) {
+        /* Clamp outer range length to actual inner list byte size */
+        if (outer_vec.ret_count == 1U && s_outer_ranges[0].size > inner_bytes) {
+            s_outer_ranges[0].size = inner_bytes;
+        }
+        s_cmd.outer_vec.size = (SceSize)sizeof(SceKernelPAVector);
+        s_cmd.outer_vec.list_size = SCNT_MAX_PA_RANGES;
+        s_cmd.outer_vec.ret_length = inner_bytes;
+        s_cmd.outer_vec.ret_count = outer_vec.ret_count;
+        s_cmd.outer_vec.ranges = NULL;
+
+        s_cmd.pkg_vec.size = (SceSize)sizeof(SceKernelPAVector);
+        s_cmd.pkg_vec.list_size = SCNT_MAX_PA_RANGES;
+        s_cmd.pkg_vec.ret_length = pkg_vec->ret_length;
+        s_cmd.pkg_vec.ret_count = pkg_vec->ret_count;
+        s_cmd.pkg_vec.ranges = NULL;
+
+        memcpy(s_cmd.entries, s_outer_ranges, (size_t)outer_vec.ret_count * sizeof(SceKernelPARange));
+        res = ksceSblSmCommCallFunc(
+            s_sm_id,
+            SCE_SBL_SM_COMM_FID_SM_AUTH_SPKG,
+            out_f00d_resp,
+            &s_cmd,
+            (SceSize)sizeof(s_cmd)
+        );
+    } else if (res >= 0) {
+        res = -1;
+    }
+
+    ksceKernelFreeMemBlock(inner_uid);
     return res;
 }
 
-static int hook_ksceSysrootUseExternalStorage_patched(void) {
-    (void)TAI_CONTINUE(int, s_refs[1]);
-    return 1;
-}
+static void handle_decrypt_request(const ScntHelperIpc *req) {
+    s_ipc.result = -1;
+    s_ipc.f00d_resp = 0;
+    s_ipc.stage = SCNT_STAGE_NONE;
+    s_ipc.pa_count = 0;
+    s_ipc.mem_type_used = 0;
+    s_ipc.variant_used = 0;
 
-static int hook_ksceSysrootIsUpdateMode_patched(void) {
-    int orig = TAI_CONTINUE(int, s_refs[24]);
-    if (is_current_target()) {
-        s_diag.ac_hits++;
-        flush_diag();
-        return 1;
-    }
-    return orig;
-}
-
-#define DEFINE_PID_BOOL_HOOK(idx, name) \
-    static int name(SceUID pid) { \
-        int orig = TAI_CONTINUE(int, s_refs[idx], pid); \
-        if (is_target_pid(pid)) { \
-            s_diag.ac_hits++; \
-            return 1; \
-        } \
-        return orig; \
+    if (req->user_buf_addr == 0U || req->spkg_size < 0x480U ||
+        req->spkg_size > SCNT_MAX_SPKG_BYTES || req->alloc_size < req->spkg_size) {
+        s_ipc.stage = SCNT_STAGE_BAD_ARGS;
+        s_ipc.result = -1;
+        return;
     }
 
-DEFINE_PID_BOOL_HOOK(2,  hook_is_system_drv)
-DEFINE_PID_BOOL_HOOK(3,  hook_is_system_krn)
-DEFINE_PID_BOOL_HOOK(4,  hook_is_updater_drv)
-DEFINE_PID_BOOL_HOOK(5,  hook_is_updater_krn)
-DEFINE_PID_BOOL_HOOK(6,  hook_is_nongame_drv)
-DEFINE_PID_BOOL_HOOK(7,  hook_is_nongame_krn)
-DEFINE_PID_BOOL_HOOK(8,  hook_is_nongame_or_game_drv)
-DEFINE_PID_BOOL_HOOK(9,  hook_is_nongame_or_game_krn)
-DEFINE_PID_BOOL_HOOK(12, hook_is_loopback_drv)
-DEFINE_PID_BOOL_HOOK(13, hook_is_loopback_krn)
-DEFINE_PID_BOOL_HOOK(14, hook_is_ms_mount_drv)
-DEFINE_PID_BOOL_HOOK(15, hook_is_ms_mount_krn)
-DEFINE_PID_BOOL_HOOK(20, hook_is_root_drv)
-DEFINE_PID_BOOL_HOOK(21, hook_is_root_krn)
-DEFINE_PID_BOOL_HOOK(22, hook_is_sceshell_drv)
-DEFINE_PID_BOOL_HOOK(23, hook_is_sceshell_krn)
-
-static int hook_is_devmode_drv(void) {
-    int orig = TAI_CONTINUE(int, s_refs[10]);
-    if (is_current_target()) {
-        s_diag.ac_hits++;
-        return 1;
+    int sm_res = ensure_update_sm_started();
+    if (sm_res < 0) {
+        s_ipc.stage = SCNT_STAGE_START_SM;
+        s_ipc.result = sm_res;
+        return;
     }
-    return orig;
-}
 
-static int hook_is_devmode_krn(void) {
-    int orig = TAI_CONTINUE(int, s_refs[11]);
-    if (is_current_target()) {
-        s_diag.ac_hits++;
-        return 1;
+    uint32_t ksize = ALIGN_4K(req->spkg_size);
+    uint32_t phy_size = ALIGN_1M(ksize);
+    uint32_t mem_type = SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_ROOT_PHYCONT_RW;
+    SceUID kmem_uid = ksceKernelAllocMemBlock("scnt_f00d_p", mem_type, (SceSize)phy_size, NULL);
+    uint32_t alloc_bytes = phy_size;
+
+    if (kmem_uid < 0) {
+        mem_type = SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_ROOT_RW;
+        alloc_bytes = ksize;
+        kmem_uid = ksceKernelAllocMemBlock("scnt_f00d_k", mem_type, (SceSize)alloc_bytes, NULL);
     }
-    return orig;
-}
+    s_ipc.mem_type_used = mem_type;
 
-static int hook_has_cap_drv(SceUID pid, int cap) {
-    int orig = TAI_CONTINUE(int, s_refs[16], pid, cap);
-    if (is_target_pid(pid)) {
-        s_diag.ac_hits++;
-        return 1;
+    if (kmem_uid < 0) {
+        s_ipc.stage = SCNT_STAGE_ALLOC_KMEM;
+        s_ipc.result = (int32_t)kmem_uid;
+        return;
     }
-    return orig;
-}
 
-static int hook_has_cap_krn(SceUID pid, int cap) {
-    int orig = TAI_CONTINUE(int, s_refs[17], pid, cap);
-    if (is_target_pid(pid)) {
-        s_diag.ac_hits++;
-        return 1;
+    void *kbuf = NULL;
+    int base_res = ksceKernelGetMemBlockBase(kmem_uid, &kbuf);
+    if (base_res < 0 || kbuf == NULL) {
+        ksceKernelFreeMemBlock(kmem_uid);
+        s_ipc.stage = SCNT_STAGE_ALLOC_KMEM;
+        s_ipc.result = (base_res < 0) ? (int32_t)base_res : -1;
+        return;
     }
-    return orig;
-}
 
-static int hook_get_paid_drv(SceUID pid, SceUInt64 *authid) {
-    int orig = TAI_CONTINUE(int, s_refs[18], pid, authid);
-    if (is_target_pid(pid) && authid != NULL) {
-        s_diag.ac_hits++;
-        *authid = SCE_UPDATER_AUTH_ID;
-        return 0;
+    int copy_res = copy_from_user_chunked(s_target_pid, kbuf, req->user_buf_addr, req->spkg_size);
+    if (copy_res < 0) {
+        ksceKernelFreeMemBlock(kmem_uid);
+        s_ipc.stage = SCNT_STAGE_COPY_FROM_USER;
+        s_ipc.result = (int32_t)copy_res;
+        return;
     }
-    return orig;
-}
 
-static int hook_get_paid_krn(SceUID pid, SceUInt64 *authid) {
-    int orig = TAI_CONTINUE(int, s_refs[19], pid, authid);
-    if (is_target_pid(pid) && authid != NULL) {
-        s_diag.ac_hits++;
-        *authid = SCE_UPDATER_AUTH_ID;
-        return 0;
+    if (ksize > req->spkg_size) {
+        memset((uint8_t *)kbuf + req->spkg_size, 0, ksize - req->spkg_size);
     }
-    return orig;
-}
 
-/* Read-only pass-through hooks on SceSblUpdateMgr SceSysmem alloc/map imports. */
-static SceUID hook_alloc_memblock(
-    const char *name, SceKernelMemBlockType type, SceSize size, SceKernelAllocMemBlockKernelOpt *opt
-) {
-    SceUID res = TAI_CONTINUE(SceUID, s_refs[25], name, type, size, opt);
-    if (is_current_target()) {
-        record_mem_event((uint32_t)'A', (int32_t)res, (uint32_t)type, (uint32_t)size);
+    SceKernelVARange pkg_va;
+    pkg_va.addr = (uint32_t)(uintptr_t)kbuf;
+    pkg_va.size = (SceSize)ksize;
+
+    SceKernelPAVector pkg_vec;
+    memset(&pkg_vec, 0, sizeof(pkg_vec));
+    pkg_vec.size = (SceSize)sizeof(SceKernelPAVector);
+    pkg_vec.list_size = SCNT_MAX_PA_RANGES;
+    pkg_vec.ranges = s_pkg_ranges;
+
+    int pv_res = ksceKernelVARangeToPAVector(&pkg_va, &pkg_vec);
+    s_ipc.pa_count = pkg_vec.ret_count;
+    if (pv_res < 0 || pkg_vec.ret_count == 0U || pkg_vec.ret_count > SCNT_MAX_PA_RANGES) {
+        ksceKernelFreeMemBlock(kmem_uid);
+        s_ipc.stage = SCNT_STAGE_PA_VEC;
+        s_ipc.result = (pv_res < 0) ? (int32_t)pv_res : -2;
+        return;
     }
-    return res;
-}
 
-static SceUID hook_alloc_part_memblock(
-    SceUID part, const char *name, SceKernelMemBlockType type, SceSize size,
-    const SceKernelAllocMemBlockOptKernel *pOpt
-) {
-    SceUID res = TAI_CONTINUE(SceUID, s_refs[26], part, name, type, size, pOpt);
-    if (is_current_target()) {
-        record_mem_event((uint32_t)'P', (int32_t)res, (uint32_t)type, (uint32_t)size);
-    }
-    return res;
-}
+    /* Flush ARM L1/L2 Dcache to DRAM before F00D processes kbuf via physical addresses. */
+    ksceKernelDcacheCleanInvalidateRange(kbuf, ksize);
 
-static SceUID hook_user_map(
-    const char *name, int permission, const void *user_buf, SceSize size,
-    void **kernel_page, SceSize *kernel_size, SceUInt32 *kernel_offset
-) {
-    SceUID res = TAI_CONTINUE(SceUID, s_refs[27], name, permission, user_buf, size,
-                              kernel_page, kernel_size, kernel_offset);
-    if (is_current_target()) {
-        record_mem_event((uint32_t)'U', (int32_t)res, (uint32_t)permission, (uint32_t)size);
-    }
-    return res;
-}
+    SceUInt32 f00d_resp = 0;
+    int call_res = -1;
+    uint32_t used_variant = 0;
 
-static SceUID hook_proc_user_map(
-    SceUID pid, const char *name, int permission, const void *user_buf, SceSize size,
-    void **kernel_page, SceSize *kernel_size, SceUInt32 *kernel_offset
-) {
-    SceUID res = TAI_CONTINUE(SceUID, s_refs[28], pid, name, permission, user_buf, size,
-                              kernel_page, kernel_size, kernel_offset);
-    if (is_target_pid(pid) || is_current_target()) {
-        record_mem_event((uint32_t)'R', (int32_t)res, (uint32_t)permission, (uint32_t)size);
-    }
-    return res;
-}
-
-static SceUID hook_user_map_flags(
-    const char *name, int permission, int flags, const void *user_buf, SceSize size,
-    void **kernel_page, SceSize *kernel_size, unsigned int *kernel_offset
-) {
-    SceUID res = TAI_CONTINUE(SceUID, s_refs[29], name, permission, flags, user_buf, size,
-                              kernel_page, kernel_size, kernel_offset);
-    if (is_current_target()) {
-        record_mem_event((uint32_t)'F', (int32_t)res, (uint32_t)flags, (uint32_t)size);
-    }
-    return res;
-}
-
-static int hook_map_memblock(SceUID uid) {
-    int res = TAI_CONTINUE(int, s_refs[30], uid);
-    if (is_current_target()) {
-        record_mem_event((uint32_t)'M', (int32_t)res, 0U, (uint32_t)uid);
-    }
-    return res;
-}
-
-static int hook_map_memblock_flag(SceUID uid, int flag) {
-    int res = TAI_CONTINUE(int, s_refs[31], uid, flag);
-    if (is_current_target()) {
-        record_mem_event((uint32_t)'W', (int32_t)res, (uint32_t)flag, (uint32_t)uid);
-    }
-    return res;
-}
-
-typedef struct {
-    int idx;
-    uint32_t nid;
-    const void *func;
-} HelperHookSpec;
-
-static const HelperHookSpec k_hook_specs[] = {
-    {  0, NID_SM_COMM_CALL_FUNC,               (const void *)hook_ksceSblSmCommCallFunc_patched },
-    {  1, NID_SYSROOT_USE_EXTERNAL_STORAGE,    (const void *)hook_ksceSysrootUseExternalStorage_patched },
-    {  2, NID_ACMGR_IS_SYSTEM_DRIVER,          (const void *)hook_is_system_drv },
-    {  3, NID_ACMGR_IS_SYSTEM_KERNEL,          (const void *)hook_is_system_krn },
-    {  4, NID_ACMGR_IS_UPDATER_DRIVER,         (const void *)hook_is_updater_drv },
-    {  5, NID_ACMGR_IS_UPDATER_KERNEL,         (const void *)hook_is_updater_krn },
-    {  6, NID_ACMGR_IS_NONGAME_DRIVER,         (const void *)hook_is_nongame_drv },
-    {  7, NID_ACMGR_IS_NONGAME_KERNEL,         (const void *)hook_is_nongame_krn },
-    {  8, NID_ACMGR_IS_NONGAME_OR_GAME_DRIVER, (const void *)hook_is_nongame_or_game_drv },
-    {  9, NID_ACMGR_IS_NONGAME_OR_GAME_KERNEL, (const void *)hook_is_nongame_or_game_krn },
-    { 10, NID_ACMGR_IS_DEV_MODE_DRIVER,        (const void *)hook_is_devmode_drv },
-    { 11, NID_ACMGR_IS_DEV_MODE_KERNEL,        (const void *)hook_is_devmode_krn },
-    { 12, NID_ACMGR_IS_ALLOW_LOOPBACK_DRIVER,  (const void *)hook_is_loopback_drv },
-    { 13, NID_ACMGR_IS_ALLOW_LOOPBACK_KERNEL,  (const void *)hook_is_loopback_krn },
-    { 14, NID_ACMGR_IS_ALLOW_MS_MOUNT_DRIVER,  (const void *)hook_is_ms_mount_drv },
-    { 15, NID_ACMGR_IS_ALLOW_MS_MOUNT_KERNEL,  (const void *)hook_is_ms_mount_krn },
-    { 16, NID_ACMGR_HAS_CAPABILITY_DRIVER,     (const void *)hook_has_cap_drv },
-    { 17, NID_ACMGR_HAS_CAPABILITY_KERNEL,     (const void *)hook_has_cap_krn },
-    { 18, NID_ACMGR_GET_PAID_DRIVER,           (const void *)hook_get_paid_drv },
-    { 19, NID_ACMGR_GET_PAID_KERNEL,           (const void *)hook_get_paid_krn },
-    { 20, NID_ACMGR_IS_ROOT_DRIVER,            (const void *)hook_is_root_drv },
-    { 21, NID_ACMGR_IS_ROOT_KERNEL,            (const void *)hook_is_root_krn },
-    { 22, NID_ACMGR_IS_SCESHELL_DRIVER,        (const void *)hook_is_sceshell_drv },
-    { 23, NID_ACMGR_IS_SCESHELL_KERNEL,        (const void *)hook_is_sceshell_krn },
-    { 24, NID_SYSROOT_IS_UPDATE_MODE,          (const void *)hook_ksceSysrootIsUpdateMode_patched },
-    { 25, NID_SYSMEM_ALLOC_MEMBLOCK,           (const void *)hook_alloc_memblock },
-    { 26, NID_SYSMEM_ALLOC_PART_MEMBLOCK,      (const void *)hook_alloc_part_memblock },
-    { 27, NID_SYSMEM_USER_MAP,                 (const void *)hook_user_map },
-    { 28, NID_SYSMEM_PROC_USER_MAP,            (const void *)hook_proc_user_map },
-    { 29, NID_SYSMEM_USER_MAP_FLAGS,           (const void *)hook_user_map_flags },
-    { 30, NID_SYSMEM_MAP_MEMBLOCK,             (const void *)hook_map_memblock },
-    { 31, NID_SYSMEM_MAP_MEMBLOCK_FLAG,        (const void *)hook_map_memblock_flag },
-};
-
-static void release_all_hooks(void) {
-    for (int i = MAX_HELPER_HOOKS - 1; i >= 0; i--) {
-        if (s_hooks[i] >= 0) {
-            taiHookReleaseForKernel(s_hooks[i], s_refs[i]);
-            s_hooks[i] = -1;
+    for (uint32_t variant = 1U; variant <= 3U; variant++) {
+        used_variant = variant;
+        f00d_resp = 0;
+        call_res = call_auth_spkg_variant(&pkg_vec, variant, &f00d_resp);
+        if (call_res < 0) {
+            break;
+        }
+        if (f00d_resp != SCE_SBL_ERROR_SL_EINVAL) {
+            break;
         }
     }
-    s_hook_count = 0;
+
+    /* Invalidate ARM L1/L2 Dcache so CPU reads F00D's decrypted output from DRAM. */
+    ksceKernelDcacheInvalidateRange(kbuf, ksize);
+
+    s_ipc.variant_used = used_variant;
+    s_ipc.f00d_resp = (int32_t)f00d_resp;
+
+    if (call_res < 0) {
+        ksceKernelFreeMemBlock(kmem_uid);
+        s_ipc.stage = SCNT_STAGE_SM_CALL;
+        s_ipc.result = (int32_t)call_res;
+        return;
+    }
+
+    /*
+     * F00D update_service_sm (0x40002) decrypts the SPKG buffer in place and
+     * returns either 0 or SCE_SBL_ERROR_SL_ESYSVER (0x800F0237) on newer FW.
+     */
+    if (f00d_resp != 0U && f00d_resp != SCE_SBL_ERROR_SL_ESYSVER) {
+        ksceKernelFreeMemBlock(kmem_uid);
+        s_ipc.stage = SCNT_STAGE_F00D_RESP;
+        s_ipc.result = (int32_t)f00d_resp;
+        return;
+    }
+
+    copy_res = copy_to_user_chunked(s_target_pid, req->user_buf_addr, kbuf, req->spkg_size);
+    ksceKernelFreeMemBlock(kmem_uid);
+
+    if (copy_res < 0) {
+        s_ipc.stage = SCNT_STAGE_COPY_TO_USER;
+        s_ipc.result = (int32_t)copy_res;
+        return;
+    }
+
+    s_ipc.stage = SCNT_STAGE_NONE;
+    s_ipc.result = 0;
+}
+
+static int helper_worker_thread(SceSize args, void *argp) {
+    (void)args;
+    (void)argp;
+
+    memset(&s_ipc, 0, sizeof(s_ipc));
+    s_ipc.magic = SCNT_HELPER_IPC_MAGIC;
+    publish_ipc();
+
+    uint32_t last_seq = 0U;
+
+    while (!s_stop_requested) {
+        ScntHelperIpc req;
+        memset(&req, 0, sizeof(req));
+        int r = ksceKernelCopyFromUserProc(s_target_pid, &req, s_user_ipc, sizeof(req));
+        if (r >= 0 && req.op == SCNT_IPC_OP_DECRYPT_SPKG && req.seq_req != last_seq) {
+            last_seq = req.seq_req;
+            s_ipc.magic = SCNT_HELPER_IPC_MAGIC;
+            s_ipc.seq_req = req.seq_req;
+            s_ipc.pkg_type = req.pkg_type;
+            s_ipc.user_buf_addr = req.user_buf_addr;
+            s_ipc.alloc_size = req.alloc_size;
+            s_ipc.spkg_size = req.spkg_size;
+
+            handle_decrypt_request(&req);
+
+            s_ipc.op = SCNT_IPC_OP_DONE;
+            s_ipc.seq_ack = req.seq_req;
+            publish_ipc();
+        } else {
+            ksceKernelDelayThread(2000);
+        }
+    }
+
+    stop_update_sm();
+    return 0;
 }
 
 void _start() __attribute__((weak, alias("module_start")));
 
 int module_start(SceSize args, void *argp) {
-    for (int i = 0; i < MAX_HELPER_HOOKS; i++) {
-        s_hooks[i] = -1;
-    }
-    s_hook_count = 0;
-    memset(&s_diag, 0, sizeof(s_diag));
-    s_diag.magic = SCNT_HELPER_DIAG_MAGIC;
-    s_user_diag = NULL;
+    s_stop_requested = 0;
+    s_sm_id = -1;
+    s_worker_thid = -1;
+    s_target_pid = -1;
+    s_user_ipc = NULL;
 
-    if (args == sizeof(ScntHelperArgs) && argp != NULL) {
-        const ScntHelperArgs *ha = (const ScntHelperArgs *)argp;
-        s_target_pid = ha->pid;
-        s_user_diag = (void *)(uintptr_t)ha->user_diag_addr;
-    } else if (args == sizeof(SceUID) && argp != NULL) {
-        s_target_pid = *(const SceUID *)argp;
-    } else {
+    if (args != sizeof(ScntHelperArgs) || argp == NULL) {
+        return SCE_KERNEL_START_FAILED;
+    }
+
+    const ScntHelperArgs *ha = (const ScntHelperArgs *)argp;
+    if (ha->pid <= 0 || ha->user_ipc_addr == 0U) {
+        return SCE_KERNEL_START_FAILED;
+    }
+
+    s_target_pid = ha->pid;
+    s_user_ipc = (void *)(uintptr_t)ha->user_ipc_addr;
+
+    s_worker_thid = ksceKernelCreateThread(
+        "scnt_f00d_worker",
+        helper_worker_thread,
+        0x10000100,
+        0x4000,
+        0,
+        0,
+        NULL
+    );
+    if (s_worker_thid < 0) {
         s_target_pid = -1;
+        s_user_ipc = NULL;
+        return SCE_KERNEL_START_FAILED;
     }
 
-    int spec_count = (int)(sizeof(k_hook_specs) / sizeof(k_hook_specs[0]));
-    for (int i = 0; i < spec_count; i++) {
-        int idx = k_hook_specs[i].idx;
-        SceUID hk = taiHookFunctionImportForKernel(
-            KERNEL_PID,
-            &s_refs[idx],
-            "SceSblUpdateMgr",
-            TAI_ANY_LIBRARY,
-            k_hook_specs[i].nid,
-            k_hook_specs[i].func
-        );
-        if (hk >= 0) {
-            s_hooks[idx] = hk;
-            s_hook_count++;
-            if (idx >= 0 && idx < 32) {
-                s_diag.hook_mask |= (1U << idx);
-            }
-        }
-    }
-
-    flush_diag();
-
-    /* ksceSblSmCommCallFunc hook is mandatory to clear 0x800F0237 after hardware decrypt. */
-    if (s_hooks[0] < 0) {
-        release_all_hooks();
+    int st_res = ksceKernelStartThread(s_worker_thid, 0, NULL);
+    if (st_res < 0) {
+        ksceKernelDeleteThread(s_worker_thid);
+        s_worker_thid = -1;
+        s_target_pid = -1;
+        s_user_ipc = NULL;
         return SCE_KERNEL_START_FAILED;
     }
 
@@ -411,9 +519,19 @@ int module_start(SceSize args, void *argp) {
 int module_stop(SceSize args, void *argp) {
     (void)args;
     (void)argp;
-    flush_diag();
-    release_all_hooks();
-    s_user_diag = NULL;
+
+    s_stop_requested = 1;
+
+    if (s_worker_thid >= 0) {
+        int wait_stat = 0;
+        SceUInt timeout = 3000000U;
+        (void)ksceKernelWaitThreadEnd(s_worker_thid, &wait_stat, &timeout);
+        (void)ksceKernelDeleteThread(s_worker_thid);
+        s_worker_thid = -1;
+    }
+
+    stop_update_sm();
+    s_user_ipc = NULL;
     s_target_pid = -1;
     return SCE_KERNEL_STOP_SUCCESS;
 }

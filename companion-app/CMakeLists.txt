@@ -30,6 +30,8 @@ target_link_libraries(safeconnect_ushelper
     SceSysclibForDriver_stub
     SceThreadmgrForDriver_stub
     SceSysmemForDriver_stub
+    SceSblSmCommForKernel_stub
+    SceSblACMgrForDriver_stub
 )
 vita_create_self(safeconnect_ushelper.skprx safeconnect_ushelper CONFIG ${CMAKE_SOURCE_DIR}/helper/exports.yml UNSAFE)
 
@@ -55,7 +57,7 @@ target_link_libraries(${PROJECT_NAME}
     ScePower_stub
     SceRtc_stub
     SceSysmodule_stub
-    SceSblUpdateMgr_stub
+    SceSysmem_stub
     taihen_stub
 )
 
@@ -65,5 +67,8 @@ vita_create_vpk(${PROJECT_NAME}.vpk ${TITLE_ID} eboot.bin
     VERSION "01.00"
     NAME ${APP_TITLE}
     FILE ${CMAKE_CURRENT_BINARY_DIR}/safeconnect_ushelper.skprx safeconnect_ushelper.skprx
+    FILE sce_sys/icon0.png sce_sys/icon0.png
+    FILE sce_sys/livearea/contents/bg.png sce_sys/livearea/contents/bg.png
+    FILE sce_sys/livearea/contents/startup.png sce_sys/livearea/contents/startup.png
     FILE sce_sys/livearea/contents/template.xml sce_sys/livearea/contents/template.xml
 )
