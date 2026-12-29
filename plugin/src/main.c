@@ -28,7 +28,7 @@
 #include "user_suprx_blob.h"
 
 #define PLUGIN_NAME    "Safe-Connect Kernel Plugin"
-#define PLUGIN_VERSION "1.5.4"
+#define PLUGIN_VERSION "1.5.5"
 
 #define DIAG_DIR_UX0    "ux0:data"
 #define DIAG_LOG_UX0    "ux0:data/safeconnect.log"
@@ -410,6 +410,7 @@ static uint32_t s_net_pid_cursor = 0;
 static volatile int s_net_dirty = 0;
 
 static volatile int s_user_suprx_ok = 0;
+static volatile int s_net_inject_enabled = 0;
 static char s_user_suprx_path[USER_SUPRX_PATH_CAP];
 static char s_net_last_mod[32];
 static volatile uint32_t s_net_load_ok = 0;
@@ -525,13 +526,17 @@ static int is_boot_system_module_name(const char *name) {
     if (!name || name[0] == '\0') {
         return 1;
     }
-    return (strcmp(name, "SceShell") == 0 ||
-            strcmp(name, "SceSysStateMgr") == 0 ||
-            strcmp(name, "ScePsp2BootConfig") == 0 ||
-            strcmp(name, "SceBgdl") == 0 ||
-            strcmp(name, "SceCdlgUtilServer") == 0 ||
-            strcmp(name, "SceAppMgr") == 0 ||
-            strcmp(name, "SceShellUtil") == 0);
+    /* Allowlist user-facing Sony PSN/web apps while skipping Sce* boot/lock-screen daemons */
+    if (strcmp(name, "SceStore") == 0 ||
+        strcmp(name, "ScePsStore") == 0 ||
+        strcmp(name, "SceWebBrowser") == 0 ||
+        strcmp(name, "SceSettings") == 0) {
+        return 0;
+    }
+    if (name[0] == 'S' && name[1] == 'c' && name[2] == 'e') {
+        return 1;
+    }
+    return 0;
 }
 
 static void shared_http_flush_caches(void) {
@@ -1116,6 +1121,21 @@ static int diag_write_snapshot(void) {
         }
     }
 
+    if (pos < cap) {
+        n = snprintf(
+            s_diag_buf + pos, cap - pos,
+            "v=%s net=%u/%u/%u(%s)\n",
+            PLUGIN_VERSION,
+            (unsigned int)__atomic_load_n(&s_net_load_ok, __ATOMIC_ACQUIRE),
+            (unsigned int)__atomic_load_n(&s_net_load_fail, __ATOMIC_ACQUIRE),
+            (unsigned int)__atomic_load_n(&s_net_load_skip, __ATOMIC_ACQUIRE),
+            last_mod_copy
+        );
+        if (n > 0 && (size_t)n < cap - pos) {
+            pos += (size_t)n;
+        }
+    }
+
     int ux0_ok = diag_write_file(DIAG_DIR_UX0, DIAG_LOG_UX0, pos);
     if (!ux0_ok) {
         (void)diag_write_file(DIAG_DIR_UR0, DIAG_LOG_UR0, pos);
@@ -1144,7 +1164,14 @@ static int diag_writer_thread(SceSize args, void *argp) {
     int cooldown = 0;
     int uprx_retry = 0;
 
+    int boot_ticks = 0;
+
     while (!__atomic_load_n(&s_diag_stop, __ATOMIC_ACQUIRE)) {
+        if (!__atomic_load_n(&s_net_inject_enabled, __ATOMIC_ACQUIRE)) {
+            if (++boot_ticks >= 14) { /* 3s initial + ~7s settle = ~10s past lock screen */
+                __atomic_store_n(&s_net_inject_enabled, 1, __ATOMIC_RELEASE);
+            }
+        }
         if (s_user_suprx_ok <= 0) {
             if (uprx_retry <= 0) {
                 redirect_refresh_storage();
@@ -1231,7 +1258,8 @@ static int ksceKernelStartPreloadingModules_patched(SceUID pid) {
     }
 
     char uprx_path[USER_SUPRX_PATH_CAP];
-    if (!get_user_suprx_path_if_ready(uprx_path, sizeof(uprx_path))) {
+    if (!__atomic_load_n(&s_net_inject_enabled, __ATOMIC_ACQUIRE) ||
+        !get_user_suprx_path_if_ready(uprx_path, sizeof(uprx_path))) {
         __sync_add_and_fetch(&s_net_load_skip, 1U);
         net_track_pid(pid);
         return res;
@@ -1320,14 +1348,17 @@ static SceUID ksceKernelLoadStartModuleForPid_patched(
     if (is_vs0_prefix(path)) {
         char redirected_path[HOOK_PATH_BUF_LEN];
         if (redirect_resolve_path(path, redirected_path, sizeof(redirected_path))) {
+            int try_status_local = 0;
+            int *try_status = status ? &try_status_local : NULL;
             SceUID thid = ksceKernelGetThreadId();
             slot_push(s_active_mod_thids, &s_active_mod_count, thid);
             slot_push(s_active_io_thids, &s_active_io_count, thid);
             SceUID res = TAI_CONTINUE(SceUID, s_ref_load_start_mod,
-                                      pid, redirected_path, args, argp, flags, option, status);
+                                      pid, redirected_path, args, argp, flags, option, try_status);
             slot_pop(s_active_io_thids, &s_active_io_count, thid);
             slot_pop(s_active_mod_thids, &s_active_mod_count, thid);
             if (res >= 0) {
+                if (status) *status = try_status_local;
                 diag_record(path, DIAG_HOOK_LSM, (int32_t)res, 0U);
                 return res;
             }
@@ -1357,14 +1388,17 @@ static SceUID ksceKernelLoadStartSharedModuleForPid_patched(
     if (is_vs0_prefix(path)) {
         char redirected_path[HOOK_PATH_BUF_LEN];
         if (redirect_resolve_path(path, redirected_path, sizeof(redirected_path))) {
+            int try_status_local = 0;
+            int *try_status = status ? &try_status_local : NULL;
             SceUID thid = ksceKernelGetThreadId();
             slot_push(s_active_mod_thids, &s_active_mod_count, thid);
             slot_push(s_active_io_thids, &s_active_io_count, thid);
             SceUID res = TAI_CONTINUE(SceUID, s_ref_load_start_shared_mod,
-                                      pid, redirected_path, args, argp, flags, option, status);
+                                      pid, redirected_path, args, argp, flags, option, try_status);
             slot_pop(s_active_io_thids, &s_active_io_count, thid);
             slot_pop(s_active_mod_thids, &s_active_mod_count, thid);
             if (res >= 0) {
+                if (status) *status = try_status_local;
                 diag_record(path, DIAG_HOOK_LSSM, (int32_t)res, 0U);
                 return res;
             }
@@ -1657,6 +1691,7 @@ int module_start(SceSize args, void *argp) {
     s_net_pid_cursor = 0U;
     s_net_dirty = 0;
     s_user_suprx_ok = 0;
+    s_net_inject_enabled = 0;
     s_user_suprx_path[0] = '\0';
     s_net_last_mod[0] = '\0';
     s_net_load_ok = 0U;
