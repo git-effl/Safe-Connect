@@ -517,7 +517,7 @@ static void shared_http_alloc_trampoline(void) {
     if (s_shrw_blk < 0) {
         memset(&opt, 0, sizeof(opt));
         opt.size = sizeof(opt);
-        opt.attr = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_BASE;
+        opt.attr = 0x40U; /* HAS_MIRROR_BLOCKID */
         opt.mirror_blockid = (SceUInt32)s_shrx_blk;
         s_shrw_blk = ksceKernelAllocMemBlock("scnt_shrw",
                                              SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_ROOT_RW,
