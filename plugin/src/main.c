@@ -410,9 +410,17 @@ static void shared_http_flush_caches(void) {
     if (s_shrw_base && s_shrx_align_sz > 0U) {
         ksceKernelDcacheCleanInvalidateRange(s_shrw_base, s_shrx_align_sz);
     }
-    if (s_shrx_base && s_shrx_align_sz > 0U) {
-        ksceKernelIcacheInvalidateRange((void *)s_shrx_base, s_shrx_align_sz);
-    }
+    uint32_t zero = 0U;
+    __asm__ volatile (
+        "dsb sy\n"
+        "mcr p15, 0, %0, c7, c1, 0\n" /* ICIALLUIS: invalidate all L1 I-cache on all cores */
+        "mcr p15, 0, %0, c7, c1, 6\n" /* BPIALLIS: invalidate branch predictors on all cores */
+        "dsb sy\n"
+        "isb sy\n"
+        :
+        : "r"(zero)
+        : "memory"
+    );
 }
 
 static void shared_http_alloc_trampoline(void) {
