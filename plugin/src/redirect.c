@@ -166,7 +166,12 @@ int redirect_init(void) {
     for (int i = 0; i < TARGET_FILE_COUNT; i++) {
         s_status.items[i].failed = false;
     }
-    redirect_refresh_storage();
+    /* Do not touch uma0:/ux0:/ur0: during *KERNEL module_start; storage may not
+       be mounted yet. diag_writer_thread probes after boot settles, and
+       redirect_resolve_path also probes lazily on demand. */
+    s_probe_thid = -1;
+    s_has_probed = false;
+    s_last_probe_us = 0;
     return 0;
 }
 
