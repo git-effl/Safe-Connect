@@ -70,6 +70,24 @@ static tai_hook_ref_t s_ref_sys_unload_iarg;
 static tai_hook_ref_t s_ref_mod_load_start;
 static tai_hook_ref_t s_ref_mod_stop_unload;
 
+void *memcpy(void *dst, const void *src, size_t n) {
+    unsigned char *d = (unsigned char *)dst;
+    const unsigned char *s = (const unsigned char *)src;
+    for (size_t i = 0; i < n; i++) {
+        d[i] = s[i];
+    }
+    return dst;
+}
+
+void *memset(void *dst, int ch, size_t n) {
+    unsigned char *d = (unsigned char *)dst;
+    unsigned char v = (unsigned char)ch;
+    for (size_t i = 0; i < n; i++) {
+        d[i] = v;
+    }
+    return dst;
+}
+
 static int str_eq(const char *a, const char *b) {
     if (!a || !b) {
         return 0;

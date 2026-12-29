@@ -29,7 +29,7 @@ USER_ELF        = user_redirect/safeconnect_net.elf
 USER_VELF       = user_redirect/safeconnect_net.velf
 USER_SUPRX      = user_redirect/safeconnect_net.suprx
 USER_HDR        = src/user_suprx_blob.h
-USER_CFLAGS     = -Wall -O3 -std=gnu99 -Isrc -fno-stack-protector
+USER_CFLAGS     = -Wall -O3 -std=gnu99 -Isrc -fno-stack-protector -fno-builtin -fno-tree-loop-distribute-patterns
 USER_LDFLAGS    = -Wl,-q -nostdlib -Wl,-z,max-page-size=0x10000 -Wl,-z,common-page-size=0x10000
 USER_LIBS       = -ltaihen_stub -lSceKernelModulemgr_stub -lSceLibKernel_stub
 
