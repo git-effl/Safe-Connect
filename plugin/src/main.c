@@ -28,7 +28,7 @@
 #include "user_suprx_blob.h"
 
 #define PLUGIN_NAME    "Safe-Connect Kernel Plugin"
-#define PLUGIN_VERSION "1.5.2"
+#define PLUGIN_VERSION "1.5.3"
 
 #define DIAG_DIR_UX0    "ux0:data"
 #define DIAG_LOG_UX0    "ux0:data/safeconnect.log"
@@ -87,8 +87,10 @@
 
 static volatile int s_active_mod_count = 0;
 static volatile int s_active_io_count = 0;
+static volatile int s_fallback_count = 0;
 static volatile SceUID s_active_mod_thids[ACTIVE_THREAD_SLOTS];
 static volatile SceUID s_active_io_thids[ACTIVE_THREAD_SLOTS];
+static volatile SceUID s_fallback_thids[ACTIVE_THREAD_SLOTS];
 
 static SceUID s_hook_load_start_mod = -1;
 static SceUID s_hook_load_start_shared_mod = -1;
@@ -258,9 +260,64 @@ static void diag_record(const char *orig_path, uint8_t hook, int32_t res, uint8_
 }
 
 static int should_mark_failed(int res) {
-    return (res < 0 &&
-            res != SCE_KERNEL_ERROR_EXCLUSIVE_LOAD &&
-            res != SCE_KERNEL_ERROR_ALREADY_STARTED);
+    uint32_t u = (uint32_t)res;
+    if (res >= 0 ||
+        res == SCE_KERNEL_ERROR_EXCLUSIVE_LOAD ||
+        res == SCE_KERNEL_ERROR_ALREADY_STARTED) {
+        return 0;
+    }
+    /* Mark permanently failed for this boot on SBL auth / invalid SELF / fatal module errors */
+    if ((u & 0xFFFF0000U) == 0x800F0000U || (u & 0xFFFFFF00U) == 0x8002D000U) {
+        return 1;
+    }
+    return 0;
+}
+
+typedef struct {
+    int probed;
+    uint32_t size;
+    uint8_t hdr[8];
+} DiagFileProbe;
+
+static DiagFileProbe s_diag_probes[TARGET_FILE_COUNT];
+static int s_diag_probes_done = 0;
+
+static void diag_probe_extracted_files(void) {
+    if (s_diag_probes_done) {
+        return;
+    }
+    RedirectStatus st;
+    redirect_get_status(&st);
+    if (st.base_dir[0] == '\0') {
+        return;
+    }
+    int any_found = 0;
+    char path[96];
+    for (int i = 0; i < TARGET_FILE_COUNT; i++) {
+        if (!st.items[i].available) {
+            continue;
+        }
+        const char *dir = st.items[i].uma0_available ? SD2VITA_SCNT_DIR
+                        : st.items[i].ux0_available  ? MEMCARD_SCNT_DIR
+                        : INTERNAL_SCNT_DIR;
+        snprintf(path, sizeof(path), "%s/%s", dir, st.items[i].card_filename);
+        SceIoStat fs;
+        memset(&fs, 0, sizeof(fs));
+        if (ksceIoGetstat(path, &fs) >= 0) {
+            s_diag_probes[i].size = (uint32_t)fs.st_size;
+            SceUID fd = ksceIoOpen(path, SCE_O_RDONLY, 0);
+            if (fd >= 0) {
+                memset(s_diag_probes[i].hdr, 0, sizeof(s_diag_probes[i].hdr));
+                (void)ksceIoRead(fd, s_diag_probes[i].hdr, sizeof(s_diag_probes[i].hdr));
+                ksceIoClose(fd);
+            }
+            s_diag_probes[i].probed = 1;
+            any_found = 1;
+        }
+    }
+    if (any_found) {
+        s_diag_probes_done = 1;
+    }
 }
 
 /* =========================================================================
@@ -969,23 +1026,48 @@ static int diag_write_snapshot(void) {
 
     for (int i = 0; i < TARGET_FILE_COUNT && pos < cap; i++) {
         const RedirectItem *it = &s_diag_status.items[i];
-        n = snprintf(
-            s_diag_buf + pos, cap - pos,
-            "%d %s src=%c%c%c f=%d ok=%u fail=%u stk=%u last=0x%08X(%s) ferr=0x%08X(%s)\n",
-            i,
-            it->card_filename,
-            it->uma0_available ? 'M' : '-',
-            it->ux0_available ? 'X' : '-',
-            it->ur0_available ? 'R' : '-',
-            it->failed ? 1 : 0,
-            (unsigned int)__atomic_load_n(&s_diag_targets[i].ok, __ATOMIC_ACQUIRE),
-            (unsigned int)__atomic_load_n(&s_diag_targets[i].fail, __ATOMIC_ACQUIRE),
-            (unsigned int)__atomic_load_n(&s_diag_targets[i].stock, __ATOMIC_ACQUIRE),
-            (unsigned int)__atomic_load_n(&s_diag_targets[i].last_res, __ATOMIC_ACQUIRE),
-            diag_hook_name(__atomic_load_n(&s_diag_targets[i].last_hook, __ATOMIC_ACQUIRE)),
-            (unsigned int)__atomic_load_n(&s_diag_targets[i].fail_res, __ATOMIC_ACQUIRE),
-            diag_hook_name(__atomic_load_n(&s_diag_targets[i].fail_hook, __ATOMIC_ACQUIRE))
-        );
+        if (s_diag_probes[i].probed) {
+            n = snprintf(
+                s_diag_buf + pos, cap - pos,
+                "%d %s src=%c%c%c f=%d sz=%u m=%02X%02X%02X%02X v=%02X%02X%02X%02X ok=%u fail=%u stk=%u last=0x%08X(%s) ferr=0x%08X(%s)\n",
+                i,
+                it->card_filename,
+                it->uma0_available ? 'M' : '-',
+                it->ux0_available ? 'X' : '-',
+                it->ur0_available ? 'R' : '-',
+                it->failed ? 1 : 0,
+                (unsigned int)s_diag_probes[i].size,
+                s_diag_probes[i].hdr[0], s_diag_probes[i].hdr[1],
+                s_diag_probes[i].hdr[2], s_diag_probes[i].hdr[3],
+                s_diag_probes[i].hdr[4], s_diag_probes[i].hdr[5],
+                s_diag_probes[i].hdr[6], s_diag_probes[i].hdr[7],
+                (unsigned int)__atomic_load_n(&s_diag_targets[i].ok, __ATOMIC_ACQUIRE),
+                (unsigned int)__atomic_load_n(&s_diag_targets[i].fail, __ATOMIC_ACQUIRE),
+                (unsigned int)__atomic_load_n(&s_diag_targets[i].stock, __ATOMIC_ACQUIRE),
+                (unsigned int)__atomic_load_n(&s_diag_targets[i].last_res, __ATOMIC_ACQUIRE),
+                diag_hook_name(__atomic_load_n(&s_diag_targets[i].last_hook, __ATOMIC_ACQUIRE)),
+                (unsigned int)__atomic_load_n(&s_diag_targets[i].fail_res, __ATOMIC_ACQUIRE),
+                diag_hook_name(__atomic_load_n(&s_diag_targets[i].fail_hook, __ATOMIC_ACQUIRE))
+            );
+        } else {
+            n = snprintf(
+                s_diag_buf + pos, cap - pos,
+                "%d %s src=%c%c%c f=%d ok=%u fail=%u stk=%u last=0x%08X(%s) ferr=0x%08X(%s)\n",
+                i,
+                it->card_filename,
+                it->uma0_available ? 'M' : '-',
+                it->ux0_available ? 'X' : '-',
+                it->ur0_available ? 'R' : '-',
+                it->failed ? 1 : 0,
+                (unsigned int)__atomic_load_n(&s_diag_targets[i].ok, __ATOMIC_ACQUIRE),
+                (unsigned int)__atomic_load_n(&s_diag_targets[i].fail, __ATOMIC_ACQUIRE),
+                (unsigned int)__atomic_load_n(&s_diag_targets[i].stock, __ATOMIC_ACQUIRE),
+                (unsigned int)__atomic_load_n(&s_diag_targets[i].last_res, __ATOMIC_ACQUIRE),
+                diag_hook_name(__atomic_load_n(&s_diag_targets[i].last_hook, __ATOMIC_ACQUIRE)),
+                (unsigned int)__atomic_load_n(&s_diag_targets[i].fail_res, __ATOMIC_ACQUIRE),
+                diag_hook_name(__atomic_load_n(&s_diag_targets[i].fail_hook, __ATOMIC_ACQUIRE))
+            );
+        }
         if (n > 0 && (size_t)n < cap - pos) {
             pos += (size_t)n;
         }
@@ -1054,6 +1136,7 @@ static int diag_writer_thread(SceSize args, void *argp) {
     }
 
     redirect_refresh_storage();
+    diag_probe_extracted_files();
     (void)ensure_user_suprx_written();
     shared_http_alloc_trampoline();
 
@@ -1235,8 +1318,8 @@ static SceUID ksceKernelLoadStartModuleForPid_patched(
     net_track_pid(pid);
     if (is_vs0_prefix(path)) {
         char redirected_path[HOOK_PATH_BUF_LEN];
+        SceUID thid = ksceKernelGetThreadId();
         if (redirect_resolve_path(path, redirected_path, sizeof(redirected_path))) {
-            SceUID thid = ksceKernelGetThreadId();
             slot_push(s_active_mod_thids, &s_active_mod_count, thid);
             slot_push(s_active_io_thids, &s_active_io_count, thid);
             SceUID res = TAI_CONTINUE(SceUID, s_ref_load_start_mod,
@@ -1251,9 +1334,19 @@ static SceUID ksceKernelLoadStartModuleForPid_patched(
             if (should_mark_failed(res)) {
                 redirect_mark_failed(path);
             }
-        } else {
-            diag_record(path, DIAG_HOOK_LSM, 0, 2U);
+            /* Prevent ksceIoOpen_patched from re-redirecting this stock vs0: fallback */
+            slot_push(s_fallback_thids, &s_fallback_count, thid);
+            SceUID fb = TAI_CONTINUE(SceUID, s_ref_load_start_mod,
+                                     pid, path, args, argp, flags, option, status);
+            slot_pop(s_fallback_thids, &s_fallback_count, thid);
+            return fb;
         }
+        diag_record(path, DIAG_HOOK_LSM, 0, 2U);
+        slot_push(s_fallback_thids, &s_fallback_count, thid);
+        SceUID fb = TAI_CONTINUE(SceUID, s_ref_load_start_mod,
+                                 pid, path, args, argp, flags, option, status);
+        slot_pop(s_fallback_thids, &s_fallback_count, thid);
+        return fb;
     }
 
     return TAI_CONTINUE(SceUID, s_ref_load_start_mod,
@@ -1267,8 +1360,8 @@ static SceUID ksceKernelLoadStartSharedModuleForPid_patched(
     net_track_pid(pid);
     if (is_vs0_prefix(path)) {
         char redirected_path[HOOK_PATH_BUF_LEN];
+        SceUID thid = ksceKernelGetThreadId();
         if (redirect_resolve_path(path, redirected_path, sizeof(redirected_path))) {
-            SceUID thid = ksceKernelGetThreadId();
             slot_push(s_active_mod_thids, &s_active_mod_count, thid);
             slot_push(s_active_io_thids, &s_active_io_count, thid);
             SceUID res = TAI_CONTINUE(SceUID, s_ref_load_start_shared_mod,
@@ -1283,9 +1376,18 @@ static SceUID ksceKernelLoadStartSharedModuleForPid_patched(
             if (should_mark_failed(res)) {
                 redirect_mark_failed(path);
             }
-        } else {
-            diag_record(path, DIAG_HOOK_LSSM, 0, 2U);
+            slot_push(s_fallback_thids, &s_fallback_count, thid);
+            SceUID fb = TAI_CONTINUE(SceUID, s_ref_load_start_shared_mod,
+                                     pid, path, args, argp, flags, option, status);
+            slot_pop(s_fallback_thids, &s_fallback_count, thid);
+            return fb;
         }
+        diag_record(path, DIAG_HOOK_LSSM, 0, 2U);
+        slot_push(s_fallback_thids, &s_fallback_count, thid);
+        SceUID fb = TAI_CONTINUE(SceUID, s_ref_load_start_shared_mod,
+                                 pid, path, args, argp, flags, option, status);
+        slot_pop(s_fallback_thids, &s_fallback_count, thid);
+        return fb;
     }
 
     return TAI_CONTINUE(SceUID, s_ref_load_start_shared_mod,
@@ -1298,8 +1400,8 @@ static SceUID ksceKernelLoadModuleForPid_patched(
     net_track_pid(pid);
     if (is_vs0_prefix(path)) {
         char redirected_path[HOOK_PATH_BUF_LEN];
+        SceUID thid = ksceKernelGetThreadId();
         if (redirect_resolve_path(path, redirected_path, sizeof(redirected_path))) {
-            SceUID thid = ksceKernelGetThreadId();
             slot_push(s_active_mod_thids, &s_active_mod_count, thid);
             slot_push(s_active_io_thids, &s_active_io_count, thid);
             SceUID res = TAI_CONTINUE(SceUID, s_ref_load_mod,
@@ -1314,9 +1416,16 @@ static SceUID ksceKernelLoadModuleForPid_patched(
             if (should_mark_failed(res)) {
                 redirect_mark_failed(path);
             }
-        } else {
-            diag_record(path, DIAG_HOOK_LM, 0, 2U);
+            slot_push(s_fallback_thids, &s_fallback_count, thid);
+            SceUID fb = TAI_CONTINUE(SceUID, s_ref_load_mod, pid, path, flags, option);
+            slot_pop(s_fallback_thids, &s_fallback_count, thid);
+            return fb;
         }
+        diag_record(path, DIAG_HOOK_LM, 0, 2U);
+        slot_push(s_fallback_thids, &s_fallback_count, thid);
+        SceUID fb = TAI_CONTINUE(SceUID, s_ref_load_mod, pid, path, flags, option);
+        slot_pop(s_fallback_thids, &s_fallback_count, thid);
+        return fb;
     }
 
     return TAI_CONTINUE(SceUID, s_ref_load_mod, pid, path, flags, option);
@@ -1377,6 +1486,11 @@ static SceUID _sceKernelLoadStartModule_patched(
 
 static SceUID ksceIoOpen_patched(const char *file, int flags, SceMode mode) {
     if (is_readonly_open(flags) && is_vs0_prefix(file)) {
+        if (__atomic_load_n(&s_fallback_count, __ATOMIC_ACQUIRE) > 0 &&
+            slot_contains(s_fallback_thids, &s_fallback_count, ksceKernelGetThreadId())) {
+            diag_record(file, DIAG_HOOK_IO, 0, 2U);
+            return TAI_CONTINUE(SceUID, s_ref_io_open, file, flags, mode);
+        }
         char redirected_file[HOOK_PATH_BUF_LEN];
         if (redirect_resolve_path(file, redirected_file, sizeof(redirected_file))) {
             SceUID thid = ksceKernelGetThreadId();
@@ -1399,6 +1513,11 @@ static SceUID ksceIoOpen_patched(const char *file, int flags, SceMode mode) {
 static SceUID ksceIoOpenForPid_patched(SceUID pid, const char *file, int flags, SceMode mode) {
     net_track_pid(pid);
     if (is_readonly_open(flags) && is_vs0_prefix(file)) {
+        if (__atomic_load_n(&s_fallback_count, __ATOMIC_ACQUIRE) > 0 &&
+            slot_contains(s_fallback_thids, &s_fallback_count, ksceKernelGetThreadId())) {
+            diag_record(file, DIAG_HOOK_IOP, 0, 2U);
+            return TAI_CONTINUE(SceUID, s_ref_io_open_for_pid, pid, file, flags, mode);
+        }
         char redirected_file[HOOK_PATH_BUF_LEN];
         if (redirect_resolve_path(file, redirected_file, sizeof(redirected_file))) {
             SceUID thid = ksceKernelGetThreadId();
@@ -1420,6 +1539,11 @@ static SceUID ksceIoOpenForPid_patched(SceUID pid, const char *file, int flags, 
 
 static int ksceIoGetstat_patched(const char *file, SceIoStat *stat) {
     if (is_vs0_prefix(file)) {
+        if (__atomic_load_n(&s_fallback_count, __ATOMIC_ACQUIRE) > 0 &&
+            slot_contains(s_fallback_thids, &s_fallback_count, ksceKernelGetThreadId())) {
+            diag_record(file, DIAG_HOOK_GS, 0, 2U);
+            return TAI_CONTINUE(int, s_ref_io_getstat, file, stat);
+        }
         char redirected_file[HOOK_PATH_BUF_LEN];
         if (redirect_resolve_path(file, redirected_file, sizeof(redirected_file))) {
             SceUID thid = ksceKernelGetThreadId();
@@ -1528,10 +1652,14 @@ int module_start(SceSize args, void *argp) {
 
     s_active_mod_count = 0;
     s_active_io_count = 0;
+    s_fallback_count = 0;
     for (int i = 0; i < ACTIVE_THREAD_SLOTS; i++) {
         s_active_mod_thids[i] = -1;
         s_active_io_thids[i] = -1;
+        s_fallback_thids[i] = -1;
     }
+    memset(s_diag_probes, 0, sizeof(s_diag_probes));
+    s_diag_probes_done = 0;
     for (int i = 0; i < MAX_NET_PIDS; i++) {
         s_net_pids[i] = -1;
     }

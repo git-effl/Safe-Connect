@@ -211,8 +211,9 @@ void redirect_mark_failed(const char *orig_path) {
     if (s_mutex >= 0) {
         ksceKernelLockMutex(s_mutex, 1, NULL);
     }
-    /* Do NOT permanently set .failed = true on a single transient error;
-       just count the fallback so PlayStation Store can retry after boot settles. */
+    /* Disable the failing target for the rest of this boot so callers fall back
+       cleanly to stock vs0: instead of looping fatal errors like C1-6703-6 (0x800F0516). */
+    s_status.items[matched_idx].failed = true;
     s_status.fallback_count++;
     if (s_mutex >= 0) {
         ksceKernelUnlockMutex(s_mutex, 1);
