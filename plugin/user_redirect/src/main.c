@@ -41,7 +41,7 @@
 #define NID_LK_STOP_UNLOAD_MOD  0x2415F8A4U
 
 #define MAX_IMPORT_HOOKS 64
-#define MAX_SCAN_MODS    128
+#define MAX_SCAN_MODS    64
 
 typedef struct {
     SceUID modid;
@@ -379,6 +379,16 @@ int module_start(SceSize args, const void *argp) {
         s_import_hooks[i].uid = -1;
         s_import_hooks[i].ref = 0;
         s_import_hooks[i].func_nid = 0;
+    }
+
+    {
+        tai_module_info_t main_info;
+        sceClibMemset(&main_info, 0, sizeof(main_info));
+        main_info.size = sizeof(main_info);
+        if (taiGetModuleInfo(TAI_MAIN_MODULE, &main_info) >= 0 &&
+            str_eq(main_info.name, "SceShell")) {
+            return SCE_KERNEL_START_NO_RESIDENT;
+        }
     }
 
     sceClibMemset(&s_hook_mtx, 0, sizeof(s_hook_mtx));

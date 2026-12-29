@@ -28,13 +28,14 @@
 #include "user_suprx_blob.h"
 
 #define PLUGIN_NAME    "Safe-Connect Kernel Plugin"
-#define PLUGIN_VERSION "1.5.1"
+#define PLUGIN_VERSION "1.5.2"
 
-#define DIAG_DIR_UX0   "ux0:data"
-#define DIAG_LOG_UX0   "ux0:data/safeconnect.log"
-#define DIAG_DIR_UR0   "ur0:data"
-#define DIAG_LOG_UR0   "ur0:data/safeconnect.log"
-#define USER_SUPRX_PATH "ur0:data/safeconnect_net.suprx"
+#define DIAG_DIR_UX0    "ux0:data"
+#define DIAG_LOG_UX0    "ux0:data/safeconnect.log"
+#define DIAG_DIR_UR0    "ur0:data"
+#define DIAG_LOG_UR0    "ur0:data/safeconnect.log"
+#define USER_SUPRX_NAME "safeconnect_net.suprx"
+#define USER_SUPRX_PATH_CAP 96
 #define DIAG_RING_SIZE 16
 #define DIAG_FIRST_FAILS 8
 
@@ -105,10 +106,6 @@ static SceUID s_hook_io_ac_ms_drv = -1;
 static SceUID s_hook_io_ac_ms_krn = -1;
 static SceUID s_hook_io_ac_sys_drv = -1;
 static SceUID s_hook_io_ac_sys_krn = -1;
-static SceUID s_hook_mod_ac_ms_drv = -1;
-static SceUID s_hook_mod_ac_ms_krn = -1;
-static SceUID s_hook_mod_ac_sys_drv = -1;
-static SceUID s_hook_mod_ac_sys_krn = -1;
 
 static tai_hook_ref_t s_ref_load_start_mod;
 static tai_hook_ref_t s_ref_load_start_shared_mod;
@@ -126,10 +123,6 @@ static tai_hook_ref_t s_ref_io_ac_ms_drv;
 static tai_hook_ref_t s_ref_io_ac_ms_krn;
 static tai_hook_ref_t s_ref_io_ac_sys_drv;
 static tai_hook_ref_t s_ref_io_ac_sys_krn;
-static tai_hook_ref_t s_ref_mod_ac_ms_drv;
-static tai_hook_ref_t s_ref_mod_ac_ms_krn;
-static tai_hook_ref_t s_ref_mod_ac_sys_drv;
-static tai_hook_ref_t s_ref_mod_ac_sys_krn;
 
 static void slot_push(volatile SceUID *slots, volatile int *count, SceUID thid) {
     if (thid <= 0) return;
@@ -363,24 +356,67 @@ static uint32_t s_net_pid_cursor = 0;
 static volatile int s_net_dirty = 0;
 
 static volatile int s_user_suprx_ok = 0;
+static char s_user_suprx_path[USER_SUPRX_PATH_CAP];
+static char s_net_last_mod[32];
 static volatile uint32_t s_net_load_ok = 0;
 static volatile uint32_t s_net_load_fail = 0;
+static volatile uint32_t s_net_load_skip = 0;
 static volatile int32_t s_net_last_res = 0;
 static volatile int32_t s_shared_alloc_res = 0;
 static volatile int s_shared_alloc_step = 0;
 static volatile uint32_t s_shared_exports_mask = 0;
 
-static int ensure_user_suprx_written(void) {
-    SceIoStat st;
-    memset(&st, 0, sizeof(st));
-    if (ksceIoGetstat(USER_SUPRX_PATH, &st) >= 0 &&
-        st.st_size == (SceOff)g_safeconnect_user_suprx_len) {
-        s_user_suprx_ok = 1;
+static int resolve_and_write_user_suprx(char *out_path, size_t out_cap) {
+    RedirectStatus st_dir;
+    redirect_get_status(&st_dir);
+    if (st_dir.base_dir[0] == '\0') {
+        redirect_refresh_storage();
+        redirect_get_status(&st_dir);
+    }
+    if (st_dir.base_dir[0] == '\0') {
+        s_user_suprx_ok = 0;
+        return 0;
+    }
+
+    char target_path[USER_SUPRX_PATH_CAP];
+    int plen = snprintf(target_path, sizeof(target_path), "%s/%s",
+                        st_dir.base_dir, USER_SUPRX_NAME);
+    if (plen <= 0 || (size_t)plen >= sizeof(target_path)) {
+        s_user_suprx_ok = -1;
+        return 0;
+    }
+
+    /* Fast path if already verified at the exact same active directory */
+    int already_ok = 0;
+    if (s_net_mtx >= 0) ksceKernelLockMutex(s_net_mtx, 1, NULL);
+    if (s_user_suprx_ok > 0 && strcmp(s_user_suprx_path, target_path) == 0) {
+        already_ok = 1;
+    }
+    if (s_net_mtx >= 0) ksceKernelUnlockMutex(s_net_mtx, 1);
+
+    if (already_ok) {
+        if (out_path && out_cap > 0U) {
+            snprintf(out_path, out_cap, "%s", target_path);
+        }
         return 1;
     }
 
-    (void)ksceIoMkdir(DIAG_DIR_UR0, 0777);
-    SceUID fd = ksceIoOpen(USER_SUPRX_PATH, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+    SceIoStat st;
+    memset(&st, 0, sizeof(st));
+    if (ksceIoGetstat(target_path, &st) >= 0 &&
+        st.st_size == (SceOff)g_safeconnect_user_suprx_len) {
+        if (s_net_mtx >= 0) ksceKernelLockMutex(s_net_mtx, 1, NULL);
+        snprintf(s_user_suprx_path, sizeof(s_user_suprx_path), "%s", target_path);
+        s_user_suprx_ok = 1;
+        if (s_net_mtx >= 0) ksceKernelUnlockMutex(s_net_mtx, 1);
+        if (out_path && out_cap > 0U) {
+            snprintf(out_path, out_cap, "%s", target_path);
+        }
+        return 1;
+    }
+
+    (void)ksceIoMkdir(st_dir.base_dir, 0777);
+    SceUID fd = ksceIoOpen(target_path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
     if (fd < 0) {
         s_user_suprx_ok = (int)fd;
         return 0;
@@ -400,11 +436,48 @@ static int ensure_user_suprx_written(void) {
     ksceIoClose(fd);
 
     if (written == g_safeconnect_user_suprx_len) {
+        if (s_net_mtx >= 0) ksceKernelLockMutex(s_net_mtx, 1, NULL);
+        snprintf(s_user_suprx_path, sizeof(s_user_suprx_path), "%s", target_path);
         s_user_suprx_ok = 1;
+        if (s_net_mtx >= 0) ksceKernelUnlockMutex(s_net_mtx, 1);
+        if (out_path && out_cap > 0U) {
+            snprintf(out_path, out_cap, "%s", target_path);
+        }
         return 1;
     }
     s_user_suprx_ok = (err < 0) ? err : -1;
     return 0;
+}
+
+static int ensure_user_suprx_written(void) {
+    return resolve_and_write_user_suprx(NULL, 0U);
+}
+
+static int get_user_suprx_path_if_ready(char *out_path, size_t out_cap) {
+    if (!out_path || out_cap == 0U || s_user_suprx_ok <= 0) {
+        return 0;
+    }
+    int ok = 0;
+    if (s_net_mtx >= 0) ksceKernelLockMutex(s_net_mtx, 1, NULL);
+    if (s_user_suprx_ok > 0 && s_user_suprx_path[0] != '\0') {
+        snprintf(out_path, out_cap, "%s", s_user_suprx_path);
+        ok = 1;
+    }
+    if (s_net_mtx >= 0) ksceKernelUnlockMutex(s_net_mtx, 1);
+    return ok;
+}
+
+static int is_boot_system_module_name(const char *name) {
+    if (!name || name[0] == '\0') {
+        return 1;
+    }
+    return (strcmp(name, "SceShell") == 0 ||
+            strcmp(name, "SceSysStateMgr") == 0 ||
+            strcmp(name, "ScePsp2BootConfig") == 0 ||
+            strcmp(name, "SceBgdl") == 0 ||
+            strcmp(name, "SceCdlgUtilServer") == 0 ||
+            strcmp(name, "SceAppMgr") == 0 ||
+            strcmp(name, "SceShellUtil") == 0);
 }
 
 static void shared_http_flush_caches(void) {
@@ -852,12 +925,21 @@ static int diag_write_snapshot(void) {
 
     size_t pos = 0;
     size_t cap = sizeof(s_diag_buf);
+    char uprx_path_copy[USER_SUPRX_PATH_CAP];
+    char last_mod_copy[32];
+    if (s_net_mtx >= 0) ksceKernelLockMutex(s_net_mtx, 1, NULL);
+    snprintf(uprx_path_copy, sizeof(uprx_path_copy), "%s",
+             s_user_suprx_path[0] ? s_user_suprx_path : "none");
+    snprintf(last_mod_copy, sizeof(last_mod_copy), "%s",
+             s_net_last_mod[0] ? s_net_last_mod : "none");
+    if (s_net_mtx >= 0) ksceKernelUnlockMutex(s_net_mtx, 1);
+
     int n = snprintf(
         s_diag_buf + pos, cap - pos,
         "Safe-Connect %s\n"
         "hooks: lsm=%d lssm=%d lm=%d pre=%d ulm=%d ulsm=%d cmp=%d io=%d iop=%d gs=%d uio=%d ugs=%d\n"
-        "ac: io(%d,%d,%d,%d) mod(%d,%d,%d,%d)\n"
-        "net: uprx=%d load=%u/%u last=0x%08X shrx=0x%08X alloc=0x%08X(s%d) exp=0x%X stubs=%d\n",
+        "ac: io(%d,%d,%d,%d)\n"
+        "net: uprx=%d(%s) load=%u/%u skip=%u last=0x%08X(%s) shrx=0x%08X alloc=0x%08X(s%d) exp=0x%X stubs=%d\n",
         PLUGIN_VERSION,
         (int)s_hook_load_start_mod, (int)s_hook_load_start_shared_mod,
         (int)s_hook_load_mod, (int)s_hook_preload,
@@ -868,12 +950,13 @@ static int diag_write_snapshot(void) {
         (int)s_hook_user_io_getstat,
         (int)s_hook_io_ac_ms_drv, (int)s_hook_io_ac_ms_krn,
         (int)s_hook_io_ac_sys_drv, (int)s_hook_io_ac_sys_krn,
-        (int)s_hook_mod_ac_ms_drv, (int)s_hook_mod_ac_ms_krn,
-        (int)s_hook_mod_ac_sys_drv, (int)s_hook_mod_ac_sys_krn,
         s_user_suprx_ok,
+        uprx_path_copy,
         (unsigned int)__atomic_load_n(&s_net_load_ok, __ATOMIC_ACQUIRE),
         (unsigned int)__atomic_load_n(&s_net_load_fail, __ATOMIC_ACQUIRE),
+        (unsigned int)__atomic_load_n(&s_net_load_skip, __ATOMIC_ACQUIRE),
         (unsigned int)__atomic_load_n(&s_net_last_res, __ATOMIC_ACQUIRE),
+        last_mod_copy,
         (unsigned int)s_shrx_base,
         (unsigned int)s_shared_alloc_res,
         (int)s_shared_alloc_step,
@@ -970,31 +1053,46 @@ static int diag_writer_thread(SceSize args, void *argp) {
         ksceKernelDelayThread(500000U);
     }
 
-    if (s_user_suprx_ok <= 0) {
-        (void)ensure_user_suprx_written();
-    }
+    redirect_refresh_storage();
+    (void)ensure_user_suprx_written();
+    shared_http_alloc_trampoline();
 
     uint32_t written_seq = 0;
     int written_stubs = -1;
     uint32_t written_net_ok = 0;
+    uint32_t written_net_skip = 0;
     int wrote_ux0 = 0;
     int cooldown = 0;
+    int uprx_retry = 0;
 
     while (!__atomic_load_n(&s_diag_stop, __ATOMIC_ACQUIRE)) {
+        if (s_user_suprx_ok <= 0) {
+            if (uprx_retry <= 0) {
+                redirect_refresh_storage();
+                (void)ensure_user_suprx_written();
+                uprx_retry = 4;
+            } else {
+                uprx_retry--;
+            }
+        }
         if (__atomic_exchange_n(&s_net_dirty, 0, __ATOMIC_ACQ_REL) != 0) {
             shared_http_scan_all_pids();
         }
 
         uint32_t cur_seq = __atomic_load_n(&s_diag_seq, __ATOMIC_ACQUIRE);
         uint32_t cur_net_ok = __atomic_load_n(&s_net_load_ok, __ATOMIC_ACQUIRE);
+        uint32_t cur_net_skip = __atomic_load_n(&s_net_load_skip, __ATOMIC_ACQUIRE);
         if ((!wrote_ux0 || cur_seq != written_seq ||
-             s_shared_patch_count != written_stubs || cur_net_ok != written_net_ok) &&
+             s_shared_patch_count != written_stubs ||
+             cur_net_ok != written_net_ok ||
+             cur_net_skip != written_net_skip) &&
             cooldown <= 0) {
             if (diag_write_snapshot()) {
                 wrote_ux0 = 1;
                 written_seq = cur_seq;
                 written_stubs = s_shared_patch_count;
                 written_net_ok = cur_net_ok;
+                written_net_skip = cur_net_skip;
             }
             cooldown = 4; /* ~2 seconds between writes/retries */
         } else if (cooldown > 0) {
@@ -1038,11 +1136,6 @@ DEFINE_SCOPED_AC_HOOK(io_ac_ms_krn_patched,  s_ref_io_ac_ms_krn,  s_active_io_th
 DEFINE_SCOPED_AC_HOOK(io_ac_sys_drv_patched, s_ref_io_ac_sys_drv, s_active_io_thids,  s_active_io_count)
 DEFINE_SCOPED_AC_HOOK(io_ac_sys_krn_patched, s_ref_io_ac_sys_krn, s_active_io_thids,  s_active_io_count)
 
-DEFINE_SCOPED_AC_HOOK(mod_ac_ms_drv_patched,  s_ref_mod_ac_ms_drv,  s_active_mod_thids, s_active_mod_count)
-DEFINE_SCOPED_AC_HOOK(mod_ac_ms_krn_patched,  s_ref_mod_ac_ms_krn,  s_active_mod_thids, s_active_mod_count)
-DEFINE_SCOPED_AC_HOOK(mod_ac_sys_drv_patched, s_ref_mod_ac_sys_drv, s_active_mod_thids, s_active_mod_count)
-DEFINE_SCOPED_AC_HOOK(mod_ac_sys_krn_patched, s_ref_mod_ac_sys_krn, s_active_mod_thids, s_active_mod_count)
-
 /* =========================================================================
  * Preload & File/Module Redirection Hooks
  * ========================================================================= */
@@ -1053,27 +1146,54 @@ static int ksceKernelStartPreloadingModules_patched(SceUID pid) {
         return res;
     }
 
-    if (s_user_suprx_ok <= 0) {
-        (void)ensure_user_suprx_written();
+    char uprx_path[USER_SUPRX_PATH_CAP];
+    if (!get_user_suprx_path_if_ready(uprx_path, sizeof(uprx_path))) {
+        __sync_add_and_fetch(&s_net_load_skip, 1U);
+        net_track_pid(pid);
+        return res;
     }
-    if (s_user_suprx_ok > 0) {
-        int status = 0;
-        SceUID thid = ksceKernelGetThreadId();
-        slot_push(s_active_io_thids, &s_active_io_count, thid);
-        SceUID mod_res = ksceKernelLoadStartModuleForPid(
-            pid, USER_SUPRX_PATH, 0, NULL, 0, NULL, &status
-        );
-        slot_pop(s_active_io_thids, &s_active_io_count, thid);
-        __atomic_store_n(&s_net_last_res, (int32_t)mod_res, __ATOMIC_RELEASE);
-        if (mod_res >= 0) {
-            __sync_add_and_fetch(&s_net_load_ok, 1U);
-        } else {
-            __sync_add_and_fetch(&s_net_load_fail, 1U);
-        }
+
+    /* Never inject SafeConnectNet into SceShell or boot-critical system daemons */
+    tai_module_info_t info;
+    memset(&info, 0, sizeof(info));
+    info.size = sizeof(info);
+    if (taiGetModuleInfoForKernel(pid, "SceShell", &info) >= 0) {
+        __sync_add_and_fetch(&s_net_load_skip, 1U);
+        if (s_net_mtx >= 0) ksceKernelLockMutex(s_net_mtx, 1, NULL);
+        snprintf(s_net_last_mod, sizeof(s_net_last_mod), "skip:SceShell");
+        if (s_net_mtx >= 0) ksceKernelUnlockMutex(s_net_mtx, 1);
+        net_track_pid(pid);
+        return res;
+    }
+
+    memset(&info, 0, sizeof(info));
+    info.size = sizeof(info);
+    if (taiGetModuleInfoForKernel(pid, TAI_MAIN_MODULE, &info) < 0 ||
+        is_boot_system_module_name(info.name)) {
+        __sync_add_and_fetch(&s_net_load_skip, 1U);
+        if (s_net_mtx >= 0) ksceKernelLockMutex(s_net_mtx, 1, NULL);
+        snprintf(s_net_last_mod, sizeof(s_net_last_mod), "skip:%s",
+                 info.name[0] ? info.name : "unknown");
+        if (s_net_mtx >= 0) ksceKernelUnlockMutex(s_net_mtx, 1);
+        net_track_pid(pid);
+        return res;
+    }
+
+    int status = 0;
+    SceUID mod_res = ksceKernelLoadStartModuleForPid(
+        pid, uprx_path, 0, NULL, 0, NULL, &status
+    );
+    __atomic_store_n(&s_net_last_res, (int32_t)mod_res, __ATOMIC_RELEASE);
+    if (s_net_mtx >= 0) ksceKernelLockMutex(s_net_mtx, 1, NULL);
+    snprintf(s_net_last_mod, sizeof(s_net_last_mod), "%s", info.name);
+    if (s_net_mtx >= 0) ksceKernelUnlockMutex(s_net_mtx, 1);
+    if (mod_res >= 0) {
+        __sync_add_and_fetch(&s_net_load_ok, 1U);
+    } else {
+        __sync_add_and_fetch(&s_net_load_fail, 1U);
     }
 
     net_track_pid(pid);
-    shared_http_scan_pid(pid);
     return res;
 }
 
@@ -1423,8 +1543,11 @@ int module_start(SceSize args, void *argp) {
     s_net_pid_cursor = 0U;
     s_net_dirty = 0;
     s_user_suprx_ok = 0;
+    s_user_suprx_path[0] = '\0';
+    s_net_last_mod[0] = '\0';
     s_net_load_ok = 0U;
     s_net_load_fail = 0U;
+    s_net_load_skip = 0U;
     s_net_last_res = 0;
     s_shared_alloc_res = 0;
     s_shared_alloc_step = 0;
@@ -1441,8 +1564,8 @@ int module_start(SceSize args, void *argp) {
     s_net_mtx = ksceKernelCreateMutex("scnt_net_mtx", SCE_KERNEL_MUTEX_ATTR_RECURSIVE, 0, NULL);
 
     redirect_init();
-    (void)ensure_user_suprx_written();
-    shared_http_alloc_trampoline();
+    /* Defer safeconnect_net.suprx deployment and shared_http allocation to diag_writer_thread
+       after storage mounts finish so boot-time SceShell stays completely untouched. */
 
     /* Hook SceKernelModulemgr -> SceModulemgrForDriver exports */
     s_hook_load_start_mod = taiHookFunctionExportForKernel(
@@ -1591,19 +1714,6 @@ int module_start(SceSize args, void *argp) {
         KERNEL_PID, &s_ref_io_ac_sys_krn, "SceIofilemgr", TAI_ANY_LIBRARY,
         NID_ACMGR_IS_SYSTEM_KRN, io_ac_sys_krn_patched);
 
-    s_hook_mod_ac_ms_drv = taiHookFunctionImportForKernel(
-        KERNEL_PID, &s_ref_mod_ac_ms_drv, "SceKernelModulemgr", TAI_ANY_LIBRARY,
-        NID_ACMGR_ALLOW_MS_MOUNT_DRV, mod_ac_ms_drv_patched);
-    s_hook_mod_ac_ms_krn = taiHookFunctionImportForKernel(
-        KERNEL_PID, &s_ref_mod_ac_ms_krn, "SceKernelModulemgr", TAI_ANY_LIBRARY,
-        NID_ACMGR_ALLOW_MS_MOUNT_KRN, mod_ac_ms_krn_patched);
-    s_hook_mod_ac_sys_drv = taiHookFunctionImportForKernel(
-        KERNEL_PID, &s_ref_mod_ac_sys_drv, "SceKernelModulemgr", TAI_ANY_LIBRARY,
-        NID_ACMGR_IS_SYSTEM_DRV, mod_ac_sys_drv_patched);
-    s_hook_mod_ac_sys_krn = taiHookFunctionImportForKernel(
-        KERNEL_PID, &s_ref_mod_ac_sys_krn, "SceKernelModulemgr", TAI_ANY_LIBRARY,
-        NID_ACMGR_IS_SYSTEM_KRN, mod_ac_sys_krn_patched);
-
     s_diag_thid = ksceKernelCreateThread(
         "scnt_diag",
         diag_writer_thread,
@@ -1635,11 +1745,6 @@ int module_stop(SceSize args, void *argp) {
         (void)ksceKernelDeleteThread(s_diag_thid);
         s_diag_thid = -1;
     }
-
-    if (s_hook_mod_ac_sys_krn >= 0) taiHookReleaseForKernel(s_hook_mod_ac_sys_krn, s_ref_mod_ac_sys_krn);
-    if (s_hook_mod_ac_sys_drv >= 0) taiHookReleaseForKernel(s_hook_mod_ac_sys_drv, s_ref_mod_ac_sys_drv);
-    if (s_hook_mod_ac_ms_krn >= 0)  taiHookReleaseForKernel(s_hook_mod_ac_ms_krn,  s_ref_mod_ac_ms_krn);
-    if (s_hook_mod_ac_ms_drv >= 0)  taiHookReleaseForKernel(s_hook_mod_ac_ms_drv,  s_ref_mod_ac_ms_drv);
 
     if (s_hook_io_ac_sys_krn >= 0) taiHookReleaseForKernel(s_hook_io_ac_sys_krn, s_ref_io_ac_sys_krn);
     if (s_hook_io_ac_sys_drv >= 0) taiHookReleaseForKernel(s_hook_io_ac_sys_drv, s_ref_io_ac_sys_drv);
