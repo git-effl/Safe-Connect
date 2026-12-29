@@ -28,7 +28,7 @@
 #include "user_suprx_blob.h"
 
 #define PLUGIN_NAME    "Safe-Connect Kernel Plugin"
-#define PLUGIN_VERSION "1.5.0"
+#define PLUGIN_VERSION "1.5.1"
 
 #define DIAG_DIR_UX0   "ux0:data"
 #define DIAG_LOG_UX0   "ux0:data/safeconnect.log"
@@ -367,6 +367,7 @@ static volatile uint32_t s_net_load_ok = 0;
 static volatile uint32_t s_net_load_fail = 0;
 static volatile int32_t s_net_last_res = 0;
 static volatile int32_t s_shared_alloc_res = 0;
+static volatile int s_shared_alloc_step = 0;
 static volatile uint32_t s_shared_exports_mask = 0;
 
 static int ensure_user_suprx_written(void) {
@@ -428,49 +429,100 @@ static void shared_http_alloc_trampoline(void) {
         return;
     }
 
-    SceKernelAllocMemBlockKernelOpt opt;
-    memset(&opt, 0, sizeof(opt));
-    opt.size = sizeof(opt);
-    opt.attr = 0xA0000000U | 0x400000U;
+    static const struct {
+        SceKernelMemBlockType type;
+        SceUInt32 attr;
+        int use_opt;
+    } k_rx_attempts[] = {
+        { SCE_KERNEL_MEMBLOCK_TYPE_USER_SHARED_SHARED_RX,  0U,       0 },
+        { SCE_KERNEL_MEMBLOCK_TYPE_USER_SHARED_MAIN_RX,    0U,       0 },
+        { SCE_KERNEL_MEMBLOCK_TYPE_USER_SHARED_SHARED_RX,  0x400000U, 1 },
+        { SCE_KERNEL_MEMBLOCK_TYPE_USER_SHARED_MAIN_RX,    0x400000U, 1 },
+        { SCE_KERNEL_MEMBLOCK_TYPE_USER_SHARED_CDIALOG_RX, 0U,       0 }
+    };
 
     SceSize alloc_sz = (g_shared_http_raw_len + 0xFFFU) & ~0xFFFU;
     if (alloc_sz < 0x1000U) {
         alloc_sz = 0x1000U;
     }
-
-    s_shrx_blk = ksceKernelAllocMemBlock("scnt_shrx",
-                                         SCE_KERNEL_MEMBLOCK_TYPE_SHARED_RX,
-                                         alloc_sz, &opt);
-    if (s_shrx_blk < 0) {
-        s_shared_alloc_res = s_shrx_blk;
+    if (g_shared_http_raw_len > alloc_sz ||
+        g_shared_http_raw_len < SHARED_HTTP_DATA_OFFSET + sizeof(SharedHttpData)) {
+        s_shared_alloc_step = 13;
+        s_shared_alloc_res = -4;
         return;
     }
 
+    SceKernelAllocMemBlockKernelOpt opt;
+    SceUID rx_blk = -1;
     uintptr_t rx_va = 0;
-    int res = ksceKernelGetMemBlockBase(s_shrx_blk, (void **)&rx_va);
-    if (res < 0 || rx_va < SHARED_MEM_START) {
-        s_shared_alloc_res = (res < 0) ? res : -2;
-        ksceKernelFreeMemBlock(s_shrx_blk);
-        s_shrx_blk = -1;
+    int last_err = -1;
+    int num_attempts = (int)(sizeof(k_rx_attempts) / sizeof(k_rx_attempts[0]));
+
+    for (int i = 0; i < num_attempts; i++) {
+        SceKernelAllocMemBlockKernelOpt *optp = NULL;
+        if (k_rx_attempts[i].use_opt) {
+            memset(&opt, 0, sizeof(opt));
+            opt.size = sizeof(opt);
+            opt.attr = k_rx_attempts[i].attr;
+            optp = &opt;
+        }
+        s_shared_alloc_step = i + 1;
+        SceUID blk = ksceKernelAllocMemBlock("scnt_shrx",
+                                             k_rx_attempts[i].type,
+                                             alloc_sz, optp);
+        if (blk < 0) {
+            last_err = (int)blk;
+            continue;
+        }
+
+        uintptr_t va = 0;
+        int res = ksceKernelGetMemBlockBase(blk, (void **)&va);
+        if (res < 0 || va < SHARED_MEM_START) {
+            last_err = (res < 0) ? res : -2;
+            s_shared_alloc_step = 10;
+            ksceKernelFreeMemBlock(blk);
+            continue;
+        }
+
+        res = ksceKernelMapBlockUserVisible(blk);
+        if (res < 0) {
+            last_err = res;
+            s_shared_alloc_step = 11;
+            ksceKernelFreeMemBlock(blk);
+            continue;
+        }
+
+        rx_blk = blk;
+        rx_va = va;
+        break;
+    }
+
+    if (rx_blk < 0) {
+        s_shared_alloc_res = last_err;
         return;
     }
 
-    res = ksceKernelMapBlockUserVisible(s_shrx_blk);
-    if (res < 0) {
-        s_shared_alloc_res = res;
-        ksceKernelFreeMemBlock(s_shrx_blk);
-        s_shrx_blk = -1;
-        return;
-    }
+    s_shrx_blk = rx_blk;
 
+    /* Allocate writable kernel mirror backed by the same physical pages */
     memset(&opt, 0, sizeof(opt));
     opt.size = sizeof(opt);
     opt.attr = 0x1000040U;
     opt.mirror_blockid = (SceUInt32)s_shrx_blk;
 
+    s_shared_alloc_step = 12;
     s_shrw_blk = ksceKernelAllocMemBlock("scnt_shrw",
                                          SCE_KERNEL_MEMBLOCK_TYPE_RW_UNK0,
                                          0, &opt);
+    if (s_shrw_blk < 0) {
+        memset(&opt, 0, sizeof(opt));
+        opt.size = sizeof(opt);
+        opt.attr = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_BASE;
+        opt.mirror_blockid = (SceUInt32)s_shrx_blk;
+        s_shrw_blk = ksceKernelAllocMemBlock("scnt_shrw",
+                                             SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_ROOT_RW,
+                                             alloc_sz, &opt);
+    }
     if (s_shrw_blk < 0) {
         s_shared_alloc_res = s_shrw_blk;
         ksceKernelFreeMemBlock(s_shrx_blk);
@@ -479,19 +531,10 @@ static void shared_http_alloc_trampoline(void) {
     }
 
     void *rw_va = NULL;
-    res = ksceKernelGetMemBlockBase(s_shrw_blk, &rw_va);
+    int res = ksceKernelGetMemBlockBase(s_shrw_blk, &rw_va);
     if (res < 0 || !rw_va) {
+        s_shared_alloc_step = 14;
         s_shared_alloc_res = (res < 0) ? res : -3;
-        ksceKernelFreeMemBlock(s_shrw_blk);
-        ksceKernelFreeMemBlock(s_shrx_blk);
-        s_shrw_blk = -1;
-        s_shrx_blk = -1;
-        return;
-    }
-
-    if (g_shared_http_raw_len > alloc_sz ||
-        g_shared_http_raw_len < SHARED_HTTP_DATA_OFFSET + sizeof(SharedHttpData)) {
-        s_shared_alloc_res = -4;
         ksceKernelFreeMemBlock(s_shrw_blk);
         ksceKernelFreeMemBlock(s_shrx_blk);
         s_shrw_blk = -1;
@@ -504,6 +547,7 @@ static void shared_http_alloc_trampoline(void) {
     volatile SharedHttpData *d =
         (volatile SharedHttpData *)((uint8_t *)rw_va + SHARED_HTTP_DATA_OFFSET);
     if (d->magic != SHARED_HTTP_MAGIC) {
+        s_shared_alloc_step = 15;
         s_shared_alloc_res = -5;
         ksceKernelFreeMemBlock(s_shrw_blk);
         ksceKernelFreeMemBlock(s_shrx_blk);
@@ -813,7 +857,7 @@ static int diag_write_snapshot(void) {
         "Safe-Connect %s\n"
         "hooks: lsm=%d lssm=%d lm=%d pre=%d ulm=%d ulsm=%d cmp=%d io=%d iop=%d gs=%d uio=%d ugs=%d\n"
         "ac: io(%d,%d,%d,%d) mod(%d,%d,%d,%d)\n"
-        "net: uprx=%d load=%u/%u last=0x%08X shrx=0x%08X alloc=%d exp=0x%X stubs=%d\n",
+        "net: uprx=%d load=%u/%u last=0x%08X shrx=0x%08X alloc=0x%08X(s%d) exp=0x%X stubs=%d\n",
         PLUGIN_VERSION,
         (int)s_hook_load_start_mod, (int)s_hook_load_start_shared_mod,
         (int)s_hook_load_mod, (int)s_hook_preload,
@@ -831,7 +875,8 @@ static int diag_write_snapshot(void) {
         (unsigned int)__atomic_load_n(&s_net_load_fail, __ATOMIC_ACQUIRE),
         (unsigned int)__atomic_load_n(&s_net_last_res, __ATOMIC_ACQUIRE),
         (unsigned int)s_shrx_base,
-        (int)s_shared_alloc_res,
+        (unsigned int)s_shared_alloc_res,
+        (int)s_shared_alloc_step,
         (unsigned int)s_shared_exports_mask,
         s_shared_patch_count
     );
@@ -1382,6 +1427,7 @@ int module_start(SceSize args, void *argp) {
     s_net_load_fail = 0U;
     s_net_last_res = 0;
     s_shared_alloc_res = 0;
+    s_shared_alloc_step = 0;
     s_shared_exports_mask = 0U;
 
     memset(s_diag_targets, 0, sizeof(s_diag_targets));

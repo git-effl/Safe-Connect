@@ -51,6 +51,7 @@ int hook_http_create_conn(
 ) {
     const volatile SharedHttpData *d = get_shared_data();
     fn_http_create_conn_t orig = (fn_http_create_conn_t)d->orig_conn;
+    if (!orig) return -1;
     const char *redir = scnt_redirect_hostname(
         server_name, (const char *)d->src_host, (const char *)d->dst_host
     );
@@ -63,6 +64,7 @@ int hook_http_create_conn_url(
 ) {
     const volatile SharedHttpData *d = get_shared_data();
     fn_http_create_conn_url_t orig = (fn_http_create_conn_url_t)d->orig_conn_url;
+    if (!orig) return -1;
     char buf[512];
     const char *redir = scnt_redirect_url(
         url, buf, sizeof(buf), (const char *)d->src_host, (const char *)d->dst_host
@@ -76,6 +78,7 @@ int hook_http_create_req_url(
 ) {
     const volatile SharedHttpData *d = get_shared_data();
     fn_http_create_req_url_t orig = (fn_http_create_req_url_t)d->orig_req_url;
+    if (!orig) return -1;
     char buf[512];
     const char *redir = scnt_redirect_url(
         url, buf, sizeof(buf), (const char *)d->src_host, (const char *)d->dst_host
@@ -89,6 +92,7 @@ int hook_http_create_req_url2(
 ) {
     const volatile SharedHttpData *d = get_shared_data();
     fn_http_create_req_url2_t orig = (fn_http_create_req_url2_t)d->orig_req_url2;
+    if (!orig) return -1;
     char buf[512];
     const char *redir = scnt_redirect_url(
         url, buf, sizeof(buf), (const char *)d->src_host, (const char *)d->dst_host
@@ -102,6 +106,7 @@ int hook_net_resolver_ntoa(
 ) {
     const volatile SharedHttpData *d = get_shared_data();
     fn_net_resolver_ntoa_t orig = (fn_net_resolver_ntoa_t)d->orig_net_resolve;
+    if (!orig) return -1;
     const char *redir = scnt_redirect_hostname(
         hostname, (const char *)d->src_host, (const char *)d->dst_host
     );
