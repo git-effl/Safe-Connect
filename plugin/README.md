@@ -4,18 +4,23 @@ A taiHEN kernel plugin that intercepts PlayStation Vita TLS and HTTP module load
 
 ---
 
-## Strict 6-Target Redirection Filter
+## Strict 5-Target Redirection Filter
 
-The kernel plugin strictly intercepts and redirects ONLY these 6 system targets:
+The kernel plugin strictly intercepts and redirects ONLY these 5 system targets:
 
 1. `vs0:sys/external/libssl.suprx` -> `<card>/data/safeconnect/libssl.suprx`
 2. `vs0:sys/external/libhttp.suprx` -> `<card>/data/safeconnect/libhttp.suprx`
 3. `vs0:data/external/cert/CA_LIST.cer` -> `<card>/data/safeconnect/CA_LIST.cer`
-4. `vs0:sys/external/np_manager.suprx` -> `<card>/data/safeconnect/np_manager.suprx`
-5. `vs0:sys/external/np_commerce2.suprx` -> `<card>/data/safeconnect/np_commerce2.suprx`
-6. `vs0:data/external/webcore/ScePsp2Compat.suprx` -> `<card>/data/safeconnect/ScePsp2Compat.suprx`
+4. `vs0:sys/external/np_commerce2.suprx` -> `<card>/data/safeconnect/np_commerce2.suprx`
+5. `vs0:data/external/webcore/ScePsp2Compat.suprx` -> `<card>/data/safeconnect/ScePsp2Compat.suprx`
 
-**Zero other files are affected.**
+**Zero other files are affected.** `vs0:sys/external/np_manager.suprx` stays stock on `vs0:`.
+
+---
+
+## PSN Auth Endpoint Redirection
+
+The plugin also redirects PSN authentication requests from `native.np.ac.playstation.net` to `native-vita.np.ac.playstation.net` at the HTTP/TLS connection and resolver layers so stock `np_manager` connects cleanly to Sony's Vita endpoint.
 
 ---
 
@@ -34,5 +39,5 @@ The kernel plugin strictly intercepts and redirects ONLY these 6 system targets:
    *KERNEL
    ur0:tai/safeconnect.skprx
    ```
-3. Run **Safe-Connect Companion App** to download and hardware-decrypt the 6 target files.
+3. Run **Safe-Connect Companion App** to download and hardware-decrypt the 5 target files.
 4. Reboot the PS Vita.

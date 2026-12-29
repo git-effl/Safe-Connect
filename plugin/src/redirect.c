@@ -52,16 +52,6 @@ static RedirectStatus s_status = {
             .redirect_count = 0
         },
         {
-            .orig_pattern_1 = "vs0:sys/external/np_manager.suprx",
-            .orig_pattern_2 = "vs0:/sys/external/np_manager.suprx",
-            .card_filename  = "np_manager.suprx",
-            .uma0_available = false,
-            .ux0_available  = false,
-            .ur0_available  = false,
-            .available      = false,
-            .redirect_count = 0
-        },
-        {
             .orig_pattern_1 = "vs0:sys/external/np_commerce2.suprx",
             .orig_pattern_2 = "vs0:/sys/external/np_commerce2.suprx",
             .card_filename  = "np_commerce2.suprx",
@@ -236,13 +226,12 @@ bool redirect_resolve_path(const char *orig_path, char *output_path, size_t max_
 
     /*
      * STRICT FILTER (lock-free fast path):
-     * Check ONLY against the 6 specified target files:
+     * Check ONLY against the 5 specified target files:
      *  1. vs0:sys/external/libssl.suprx
      *  2. vs0:sys/external/libhttp.suprx
      *  3. vs0:data/external/cert/CA_LIST.cer
-     *  4. vs0:sys/external/np_manager.suprx
-     *  5. vs0:sys/external/np_commerce2.suprx
-     *  6. vs0:data/external/webcore/ScePsp2Compat.suprx
+     *  4. vs0:sys/external/np_commerce2.suprx
+     *  5. vs0:data/external/webcore/ScePsp2Compat.suprx
      *
      * DO NOT REDIRECT ANY OTHER SYSTEM FILES.
      */

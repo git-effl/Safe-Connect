@@ -4,18 +4,17 @@ A dedicated PlayStation Vita homebrew installer that downloads the official firm
 
 ---
 
-## Targeted Files (Strict 6-File Filter)
+## Targeted Files (Strict 5-File Filter)
 
-The companion installer selectively extracts ONLY the following 6 critical files into the selected redirection folder (`uma0:/data/safeconnect`, `ux0:/data/safeconnect`, or `ur0:/data/safeconnect`):
+The companion installer selectively extracts ONLY the following 5 critical files into the selected redirection folder (`uma0:/data/safeconnect`, `ux0:/data/safeconnect`, or `ur0:/data/safeconnect`):
 
 | # | Original System Path | Extracted Filename on Card | Functionality |
 |---|----------------------|----------------------------|---------------|
 | 1 | `vs0:sys/external/libssl.suprx` | `libssl.suprx` | Core SSL/TLS 1.2 protocol engine |
 | 2 | `vs0:sys/external/libhttp.suprx` | `libhttp.suprx` | HTTP client with SNI and modern cipher suites |
 | 3 | `vs0:data/external/cert/CA_LIST.cer` | `CA_LIST.cer` | Updated official root certificate authority store |
-| 4 | `vs0:sys/external/np_manager.suprx` | `np_manager.suprx` | PSN Sign-In, session & core auth (`SceNpManager`) |
-| 5 | `vs0:sys/external/np_commerce2.suprx` | `np_commerce2.suprx` | PlayStation Store and commerce TLS layer |
-| 6 | `vs0:data/external/webcore/ScePsp2Compat.suprx` | `ScePsp2Compat.suprx` | WebKit browser & in-app PSN web view layer |
+| 4 | `vs0:sys/external/np_commerce2.suprx` | `np_commerce2.suprx` | PlayStation Store and commerce TLS layer |
+| 5 | `vs0:data/external/webcore/ScePsp2Compat.suprx` | `ScePsp2Compat.suprx` | WebKit browser & in-app PSN web view layer |
 
 **ALL OTHER FILES from the update package are skipped.** Once extraction finishes, temporary `vs0.img` is deleted while the downloaded `PSVUPDAT.PUP` is kept on disk.
 
